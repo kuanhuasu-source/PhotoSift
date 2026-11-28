@@ -27,6 +27,14 @@ function jobSummary(j) {
   if (j.kind === 'exhibit_curate') return `策展完成：「${r.title}」，${r.works} 張作品分成 ${r.chapters} 個章節，另有 ${r.reserves} 張候補` + (r.tokens ? `，用了 ${n0(r.tokens)} tokens。` : '。');
   if (j.kind === 'exhibit_package') return `交件資料夾完成：${r.count} 張作品檔、說明牌簡報和海報${r.zip ? '，已另外打包成 zip' : ''}。原始檔沒有變動。`
     + (r.poster_text === false ? '這台電腦找不到中文字型，所以海報上只有照片、沒有文字。' : '');
+  if (j.kind === 'seminar') {
+    if (r.cancelled) return '研習已取消，筆記沒有變動。';
+    const head = `研習完成：${r.photos} 張照片、${r.teachers} 位評審` + (r.dropped ? `（另有 ${r.dropped} 位沒有完成）` : '');
+    const tail = `用了 ${n0(r.tokens)} tokens。`;
+    if (r.adopted === false) return `${head}。地端模型寫了 ${r.rules} 條新筆記，但帶著它重評反而離評審團更遠，所以沒有採用，仍用原本的筆記。${tail}`;
+    const v = { better: '，複習時更接近評審團', same: '，複習時和之前差不多' }[r.verdict] || '';
+    return `${head}，地端模型的筆記現在有 ${r.rules} 條${v}。${tail}`;
+  }
   if (j.kind === 'mentor_review') {
     if (r.mode === 'stats') return `統計完成：${n0(r.photos)} 張照片。`;
     return `講評完成：${r.headline || ''}` + (r.exercises ? `（新增了 ${r.exercises} 個練習）` : '');

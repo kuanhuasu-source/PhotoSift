@@ -56,7 +56,8 @@ export function Settings() {
       </div>
 
       <${LocalCard} s=${s.local} local=${local} upd=${upd} reload=${() => api('/models/local').then(setLocal).catch(fail)} />
-      <${CloudCard} s=${s.cloud} keys=${data.keys} providers=${data.providers} upd=${upd} reload=${load} />
+      <${CloudCard} s=${s.cloud} keys=${data.keys} providers=${data.providers} data=${data} upd=${upd} reload=${load} />
+      <${PanelCard} s=${s.cloud} data=${data} upd=${upd} reload=${load} />
 
       <div class="card stack">
         <div><h2>分組與瑕疵判定</h2><div class="sub">調整後按「套用」會重新分組，不需要重新分析照片。</div></div>
@@ -129,9 +130,18 @@ const CLI = {
     login: '在終端機執行 claude，輸入 /login 用訂閱帳號登入' },
   openai: { tool: 'Codex CLI', cmd: 'codex', plan: 'ChatGPT 訂閱', models: '',
     login: '在終端機執行 codex login，選擇用 ChatGPT 帳號登入' },
+  gemini: { tool: 'Gemini CLI', cmd: 'gemini', plan: 'Gemini CLI', models: 'gemini-3.8-flash',
+    login: '在終端機執行 gemini 完成登入，或設定 GEMINI_API_KEY 環境變數' },
 };
+const EFFORT_ZH = { low: 'low（最省）', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max（最貴）' };
 
-function CloudCard({ s, keys, providers, upd, reload }) {
+function EffortSelect({ levels, value, onChange }) {
+  if (!levels || !levels.length) return html`<select disabled><option>這條路不能指定</option></select>`;
+  return html`<select value=${value || ''} onChange=${(e) => onChange(e.target.value)}>
+    <option value="">供應商的預設</option>${levels.map((l) => html`<option value=${l}>${EFFORT_ZH[l] || l}</option>`)}</select>`;
+}
+
+function CloudCard({ s, keys, providers, data, upd, reload }) {
   const { refresh } = useApp();
   const [key, setKey] = useState('');
   const [models, setModels] = useState({});
@@ -166,13 +176,17 @@ function CloudCard({ s, keys, providers, upd, reload }) {
     setBusy('');
   };
   const setModel = (v) => upd('cloud', { models: { ...s.models, [p]: v } });
+  const levels = data.efforts[`${p}/${viaCli ? 'cli' : 'api'}`] || [];
+  const sug = data.suggested[p] || {};
+  const effortField = html`<div class="field" style="width:170px"><span>思考深度（effort）</span>
+    <${EffortSelect} levels=${levels} value=${(s.efforts || {})[p]} onChange=${(v) => upd('cloud', { efforts: { ...s.efforts, [p]: v } }).then(reload)} /></div>`;
   const sizeField = html`<div class="field" style="width:180px"><span>上傳的圖片長邊（px）</span>
     <select value=${s.image_px} onChange=${(e) => upd('cloud', { image_px: +e.target.value })}>
       <option value="768">768（最省）</option><option value="1024">1024（建議）</option><option value="1568">1568（最細緻）</option></select></div>`;
 
   return html`<div class="card stack">
-    <div><h2>外部模型 <span class="chip cloud">${viaCli ? '使用訂閱，計入訂閱用量' : '需要 API key，會花 token'}</span></h2>
-      <div class="sub">只在比賽選片與修圖複查時使用：設計評分標準、校準地端評審、為入圍照片寫評語並排名。每次送出照片之前都會先讓你看過。</div></div>
+    <div><h2>外部模型 <span class="chip cloud">${viaCli ? (p === 'gemini' ? '透過命令列工具' : '使用訂閱，計入訂閱用量') : '需要 API key，會花 token'}</span></h2>
+      <div class="sub">只在需要判斷力的地方使用：比賽的評分標準、校準和決選，修圖複查，大師講評，展覽策展，以及模型研習。每次送出照片之前都會先讓你看過。</div></div>
     <div class="row wrap gap-s">${Object.entries(providers).map(([k, label]) => html`
       <span class="chip pick ${p === k ? 'on' : ''}" onClick=${() => upd('cloud', { provider: k })}>${label}${keys[k] || (s.access || {})[k] === 'cli' ? ' ✓' : ''}</span>`)}</div>
 
@@ -192,13 +206,19 @@ function CloudCard({ s, keys, providers, upd, reload }) {
         <div class="field" style="width:260px"><span>模型（留空使用工具的預設）</span>
           <input type="text" class="mono" value=${(s.cli_models || {})[p] || ''} placeholder=${CLI[p].models ? `例如 ${CLI[p].models}` : '留空即可'}
             onChange=${(e) => upd('cloud', { cli_models: { ...s.cli_models, [p]: e.target.value.trim() } })} /></div>
+        ${effortField}
         ${sizeField}
         <div class="field" style="width:300px"><span>${CLI[p].cmd} 的完整路徑（找不到時才需要填）</span>
           <input type="text" class="mono" value=${(s.cli_paths || {})[p] || ''} placeholder="自動尋找"
             onChange=${(e) => upd('cloud', { cli_paths: { ...s.cli_paths, [p]: e.target.value.trim() } }).then(refresh)} /></div>
       </div>
-      <p class="small muted">PhotoSift 會在背景執行你已經登入的 ${CLI[p].tool}，把縮小後的照片放在暫存資料夾交給它，完成後刪除。不需要 API key，用量計入你的訂閱額度。這條路比 API 慢，每批照片大約要一到兩分鐘。
-        ${p === 'claude' ? 'Anthropic 的文件說明訂閱登入是給訂閱者本人使用，開發產品應該用 API key；個人在自己電腦上這樣使用沒有被明文涵蓋，政策若有變動請以官方說明為準。' : ''}</p>
+      ${p === 'gemini'
+        ? html`<p class="small muted">PhotoSift 會在背景執行 Gemini CLI，把縮小後的照片放在暫存資料夾交給它，完成後刪除。
+            要留意三件事：Google 在 2026 年 6 月把免費帳號和 Google AI Pro／Ultra 訂閱移到 Antigravity CLI，Gemini CLI 現在只接受 Gemini Code Assist 授權或 API key；
+            它每次呼叫都會帶上工具自己的大量指令，同樣的照片比直接用 API 多花一兩萬 tokens；它也不能指定 effort 或強制輸出格式。
+            所以單獨使用時，Gemini 建議走 API key；這條路主要是讓它在研習的評審團裡多一個不同的聲音。</p>`
+        : html`<p class="small muted">PhotoSift 會在背景執行你已經登入的 ${CLI[p].tool}，把縮小後的照片放在暫存資料夾交給它，完成後刪除。不需要 API key，用量計入你的訂閱額度。這條路比 API 慢，每批照片大約要一到兩分鐘。
+            ${p === 'claude' ? 'Anthropic 的文件說明訂閱登入是給訂閱者本人使用，開發產品應該用 API key；個人在自己電腦上這樣使用沒有被明文涵蓋，政策若有變動請以官方說明為準。' : ''}</p>`}
     ` : html`
       <div class="row wrap top">
         <div class="field" style="width:300px"><span>${providers[p]} 模型</span>
@@ -206,6 +226,7 @@ function CloudCard({ s, keys, providers, upd, reload }) {
             onChange=${(e) => setModel(e.target.value.trim())} />
           <datalist id="cloud-models">${(models[p] || []).map((m) => html`<option value=${m} />`)}</datalist></div>
         <button class="btn" style="margin-top:23px" disabled=${!!busy} onClick=${list}>${busy === 'list' ? html`<span class="spin"></span>` : ''} 列出可用模型</button>
+        ${effortField}
         ${sizeField}
       </div>
       <div class="row wrap top">
@@ -216,8 +237,55 @@ function CloudCard({ s, keys, providers, upd, reload }) {
       </div>
       <p class="small muted">API key 會存進系統鑰匙圈（系統沒有鑰匙圈時，存成只有你能讀取的本機檔案），不會寫進程式的資料夾。${p === 'claude' ? '已經用 ant auth login 登入的話，可以不用填。' : ''}${p === 'openai' && !s.models.openai ? 'GPT 的模型名稱更新得很快，請先儲存 key 再按「列出可用模型」挑選。' : ''}</p>
     `}
+    ${sug.model && html`<p class="small muted">評價照片的建議起點（${data.suggested.as_of} 整理）：<code>${sug.model}</code>，effort ${sug.effort}；照片量大、想省 token 時用 <code>${sug.saver}</code>。
+      型號更新得很快，實際哪個適合你的照片，把它們放進下面的評審團比一場就知道。</p>`}
     <div class="row"><button class="btn" disabled=${!!busy} onClick=${test}>${busy === 'test' ? html`<span class="spin"></span>` : html`<${Icon} name="cloud" size=${14} />`} 測試連線</button>
       <span class="small muted">送出一張純色的小測試圖，確認${viaCli ? '命令列工具' : '金鑰和模型'}可以正常使用。${busy === 'test' && viaCli ? '命令列工具啟動比較慢，請稍候。' : ''}</span></div>
+  </div>`;
+}
+
+const LETTERS = '甲乙丙丁';
+
+function PanelCard({ s, data, upd, reload }) {
+  const panel = s.panel || [];
+  const [busy, setBusy] = useState(-1);
+  const set = (next) => upd('cloud', { panel: next }).then(reload);
+  const fresh = (prov) => { const g = data.suggested[prov] || {}; return { provider: prov, access: 'api', model: g.model || '', effort: g.effort || '' }; };
+  const patch = (i, change) => set(panel.map((t, k) => (k === i ? { ...t, ...change } : t)));
+  const add = () => {
+    if (!panel.length) { const { name, ...cur } = data.panel[0]; return set([cur]); } // start from the provider in use
+    const used = new Set(panel.map((t) => t.provider));
+    set([...panel, fresh(Object.keys(data.providers).find((k) => !used.has(k)) || s.provider)]);
+  };
+  const levels = (t) => data.efforts[`${t.provider}/${t.access}`] || [];
+  const test = async (i) => {
+    setBusy(i);
+    try {
+      const r = await api('/cloud/test', { method: 'POST', body: { spec: panel[i] } });
+      toast(`評審${LETTERS[i]} 連線成功：${r.model} 花了 ${r.seconds} 秒、${n0(r.tokens)} tokens。`);
+    } catch (e) { fail(e); }
+    setBusy(-1);
+  };
+  return html`<div class="card stack">
+    <div><h2>研習的評審團</h2>
+      <div class="sub">「大師 → 模型研習」裡和地端模型一起評照片的外部模型，最多 ${data.max_panel} 位。可以放不同家的模型，也可以放同一個模型的不同 effort：研習結束會並排列出每一位的給分習慣、彼此的一致度、用掉的 token 和時間。排第一的負責寫給地端模型的建議。</div></div>
+    ${panel.length === 0
+      ? html`<p class="muted">還沒有設定，研習時只會用上面選的外部模型：${data.panel[0].name}。</p>`
+      : html`<div class="stack gap-s">${panel.map((t, i) => html`<div class="panel-row" key=${i}>
+          <b>評審${LETTERS[i]}</b>
+          <select value=${t.provider} onChange=${(e) => patch(i, fresh(e.target.value))}>
+            ${Object.entries(data.providers).map(([k, label]) => html`<option value=${k}>${label}</option>`)}</select>
+          <select value=${t.access} disabled=${!data.cli_capable.includes(t.provider)}
+            onChange=${(e) => patch(i, e.target.value === 'cli' ? { access: 'cli', model: '', effort: '' } : fresh(t.provider))}>
+            <option value="api">API key</option><option value="cli">${(CLI[t.provider] || {}).tool || '命令列工具'}</option></select>
+          <input type="text" class="mono" value=${t.model || ''} placeholder=${t.access === 'cli' ? '工具的預設模型' : (data.suggested[t.provider] || {}).model || '模型名稱'}
+            onChange=${(e) => patch(i, { model: e.target.value.trim() })} />
+          <${EffortSelect} levels=${levels(t)} value=${t.effort} onChange=${(v) => patch(i, { effort: v })} />
+          <button class="btn sm" disabled=${busy >= 0} onClick=${() => test(i)}>${busy === i ? html`<span class="spin"></span>` : '測試'}</button>
+          <button class="btn ghost sm danger" title="移除" onClick=${() => set(panel.filter((_, k) => k !== i))}><${Icon} name="trash" size=${14} /></button>
+        </div>`)}</div>`}
+    <div class="row wrap"><button class="btn" disabled=${panel.length >= data.max_panel} onClick=${add}>加入評審</button>
+      <span class="small muted">API 的金鑰用上面各家已儲存的那一把；命令列工具用它自己的登入。某一位連不上時，研習會跳過它繼續進行。</span></div>
   </div>`;
 }
 

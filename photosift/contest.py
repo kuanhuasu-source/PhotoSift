@@ -530,6 +530,10 @@ def _anchors(ctx: Ctx, cid: int) -> str:
 def local_prompt(c: dict, ctx: Ctx | None = None) -> tuple[str, str]:
     rubric, b = c["rubric"], c["brief"]
     system = rubric["judge_brief"] + "\n只輸出 JSON，用繁體中文。"
+    if ctx is not None:  # what it has learned in seminars, about photographs in general; this contest's own notes follow
+        from . import seminar
+
+        system += seminar.guide(ctx)
     notes = (c.get("calibration") or {}).get("notes")
     if notes:
         system += f"\n\n資深評審看過你之前的評分後給的提醒，請照著修正：\n{notes}"

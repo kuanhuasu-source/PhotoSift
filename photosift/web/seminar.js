@@ -1,0 +1,229 @@
+// The seminar: the on-device model and a panel of external models critique the user's picks twice,
+// and the on-device model keeps a short notebook of what it learned.
+import { html, useState, useEffect, useCallback, api, fail, toast, useApp, Icon, thumb, n0 } from './ui.js';
+import { PhotoViewer } from './library.js';
+
+const when = (ts) => new Date(ts * 1000).toLocaleDateString('zh-TW');
+const SOURCE = { seminar: '研習後它自己寫的', teacher: '直接採用評審的建議', user: '你手動編輯' };
+const VERDICT = { better: ['更接近評審團', 'good'], worse: ['沒有更接近', 'bad'], same: ['差不多', ''] };
+const rank = (v) => (v == null ? '—' : v.toFixed(2));
+const gap = (v) => (v == null ? '—' : v.toFixed(1));
+const signed = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + v.toFixed(1));
+
+export function Seminar() {
+  const { status, jobTick, running, startJob, go } = useApp();
+  const [o, setO] = useState(null);
+  const [n, setN] = useState(8);
+  const [open, setOpen] = useState(null); // which past seminar is shown
+  const load = useCallback(() => api('/seminar?n=' + n).then(setO).catch(fail), [n]);
+  useEffect(() => { load(); }, [jobTick, n]);
+  useEffect(() => { setOpen(null); }, [jobTick]); // a seminar just finished: show the newest
+  if (!o) return null;
+  const local = status ? status.local : {};
+  const out = o.outgoing;
+  const last = o.sessions[o.sessions.length - 1];
+  const shown = open || (last && last.id);
+  const enough = out.photo_ids.length >= 2;
+  const reachable = out.teachers.some((t) => t.ready);
+  const ready = enough && reachable;
+
+  return html`<div class="stack" style="gap:18px">
+    <div class="card stack">
+      <h2>讓地端模型跟外部模型一起看你挑的照片</h2>
+      <p class="muted">${'每一場研習不帶任何比賽或展覽的目的，單純評價照片本身：兩邊先各自評一輪，交換評語後再評一輪；'
+        + '接著由外部評審讀地端模型第二輪的評語，寫一份給它的建議；地端模型讀完，把學到的寫進自己的評審筆記。'
+        + '筆記之後會放在它每一次評審的提示裡，所以它會一場一場累積。'}</p>
+      <${Notebook} o=${o} reload=${load} />
+    </div>
+
+    <div class="card stack">
+      <h2>開一場研習</h2>
+      ${o.picks < 2
+        ? html`<p class="muted">研習用的是你自己挑選的照片。先到「圖庫」在幾張照片上按 <code>P</code> 標成挑選，好的、普通的都放一些，模型才看得出差別。</p>`
+        : html`
+          <div class="row wrap"><span class="muted">這次討論</span>
+            <div class="seg">${[4, 6, 8, 10, 12].filter((k) => k <= Math.max(o.picks, 4)).map((k) => html`<button class=${n === k ? 'on' : ''} onClick=${() => setN(k)}>${k} 張</button>`)}</div>
+            <span class="small muted">從你挑選的 ${o.picks} 張裡，先取還沒討論過的；連拍只取一張。</span></div>
+          <div class="minis">${out.photo_ids.map((pid) => html`<img loading="lazy" src=${thumb(pid)} alt="" />`)}</div>`}
+      <div>
+        <h3>評審團</h3>
+        <table><tbody>${out.teachers.map((t) => html`<tr>
+          <td style="width:70px"><b>${t.label}</b></td><td>${t.name}${t.lead ? html` <span class="chip cloud">負責寫建議</span>` : ''}
+            ${!t.ready ? html` <span class="chip bad">${t.access === 'cli' ? '找不到這個命令列工具' : '還沒有設定 API key'}</span>` : ''}</td>
+          <td class="num muted" style="white-space:nowrap">${enough && t.ready ? `約 ${n0(t.est_tokens)} tokens` : ''}</td></tr>`)}</tbody></table>
+        <p class="small muted" style="margin-top:8px">評審彼此只看得到「評審甲、乙」這樣的代號。可以放不同家的模型，也可以放同一個模型的不同 effort 來比較。
+          <a onClick=${() => go('settings')}>到設定調整評審團</a></p>
+      </div>
+      <div class="row wrap">
+        <button class="btn primary" disabled=${running || !ready || !local.ok} title=${local.ok ? '' : local.error}
+          onClick=${() => startJob('/seminar/run', { photo_ids: out.photo_ids, n })}><${Icon} name="cloud" size=${14} /> 開始研習</button>
+        ${enough && !reachable && html`<span class="small faint">評審團裡沒有一位可以連上，請先到設定填入 API key 或安裝命令列工具。</span>`}
+        ${ready && html`<span class="small muted">會把這 ${out.photo_ids.length} 張縮小到 ${out.image_px}px 送給每一位評審，第二輪只再送一張縮圖總表。
+          合計約 ${n0(out.est_tokens)} tokens（不含模型思考用掉的）。地端模型要評三輪，照片多時需要幾分鐘。</span>`}
+        ${!local.ok && html`<span class="small faint">地端模型還沒連上，研習需要它。</span>`}
+      </div>
+    </div>
+
+    ${o.sessions.length > 0 && html`<div class="card stack">
+      <h2>進步紀錄</h2>
+      <p class="small muted">${'每一場的「獨自評分」是地端模型還沒看到任何評審意見、只帶著當時的筆記評出來的，所以它就是前面幾場筆記的考試。'
+        + '排序一致度 1 代表它和評審團把照片排成一樣的順序；分差是每個面向平均差幾分。照片每場不同，兩三場的起伏不代表什麼，要看趨勢。'}</p>
+      <div class="scroll-x"><table class="history"><thead><tr><th>場次</th><th>照片</th><th>評審團</th><th>當時的筆記</th><th>獨自評分：排序一致度</th><th>分差</th><th>同一批複習</th><th>tokens</th><th></th></tr></thead>
+        <tbody>${o.sessions.map((s, i) => html`<tr class=${shown === s.id ? 'sel' : ''}>
+          <td>第 ${i + 1} 場　<span class="muted">${when(s.created_at)}</span></td><td class="num">${s.photos}</td>
+          <td class="small">${s.teachers.join('、')}</td><td class="num">${s.had_rules ? `${s.had_rules} 條` : '還沒有'}</td>
+          <td class="num">${rank(s.r1.rank)}</td><td class="num">${gap(s.r1.gap)}</td>
+          <td>${s.retest ? html`<span class="chip ${VERDICT[s.retest.verdict][1]}">${VERDICT[s.retest.verdict][0]}</span>` : html`<span class="faint">—</span>`}
+            ${!s.adopted ? html` <span class="small faint">筆記未採用</span>` : ''}</td>
+          <td class="num">${n0(s.tokens)}</td>
+          <td><a onClick=${() => setOpen(s.id)}>${shown === s.id ? '顯示中' : '看紀錄'}</a></td></tr>`)}</tbody></table></div>
+    </div>`}
+
+    ${shown && html`<${Session} key=${shown + ':' + jobTick} sid=${shown} index=${o.sessions.findIndex((s) => s.id === shown) + 1}
+      activeId=${o.knowledge.id} reload=${load} />`}
+  </div>`;
+}
+
+function Notebook({ o, reload }) {
+  const k = o.knowledge;
+  const [edit, setEdit] = useState(null);
+  const save = async (rules) => {
+    try { await api('/seminar/knowledge', { method: 'PUT', body: { rules } }); setEdit(null); reload(); toast('筆記已更新。'); } catch (e) { fail(e); }
+  };
+  const restore = async (v) => {
+    try { await api(`/seminar/knowledge/${v.id}/restore`, { method: 'POST' }); reload(); toast('已改用這一版。'); } catch (e) { fail(e); }
+  };
+  return html`<div class="notebook">
+    <div class="row"><h3 class="grow">地端模型的評審筆記${k.id ? html`　<span class="faint">${SOURCE[k.source] || ''}　${when(k.created_at)}</span>` : ''}</h3>
+      ${edit == null && html`<button class="btn sm" onClick=${() => setEdit(k.rules.join('\n'))}>${k.rules.length ? '編輯' : '自己寫幾條'}</button>`}</div>
+    ${edit != null ? html`
+      <textarea rows=${Math.max(5, edit.split('\n').length + 1)} value=${edit} onInput=${(e) => setEdit(e.target.value)}
+        placeholder="一行一條，例如：主體不明確的照片，整體不超過 5 分" />
+      <div class="row"><button class="btn primary sm" onClick=${() => save(edit.split('\n'))}>儲存</button>
+        <button class="btn sm" onClick=${() => setEdit(null)}>取消</button>
+        <span class="small muted">最多 ${o.max_rules} 條，每條 ${o.rule_len} 個字以內。小模型記得住十條清楚的原則，記不住一整頁。</span></div>`
+    : k.rules.length ? html`
+      <ol class="rules">${k.rules.map((r) => html`<li>${r}</li>`)}</ol>
+      ${k.reflection && html`<p class="small muted">它自己的說法：「${k.reflection}」</p>`}
+      <p class="small faint">這份筆記會放進地端模型的提示：比賽的地端初選、大師模式的單張講評，以及下一場研習的第一輪。大量標註時不會用到，分數才不會前後不一。
+        每場研習後它會帶著新筆記重評一次，結果變差的版本不會自動採用。</p>`
+    : html`<p class="muted">還沒有筆記。開一場研習，地端模型就會寫下第一版。</p>`}
+    ${o.versions.filter((v) => !v.active).length > 0 && edit == null && html`<details>
+      <summary class="small muted" style="cursor:pointer">其他版本（${o.versions.filter((v) => !v.active).length}）</summary>
+      <div class="stack gap-s" style="margin-top:8px">${o.versions.filter((v) => !v.active).map((v) => html`<div class="version">
+        <div class="row"><span class="small muted grow">${when(v.created_at)}　${SOURCE[v.source] || v.source}　${v.rules.length} 條</span>
+          <button class="btn ghost sm" onClick=${() => restore(v)}>改用這一版</button></div>
+        <ol class="rules small">${v.rules.map((r) => html`<li>${r}</li>`)}</ol></div>`)}</div></details>`}
+  </div>`;
+}
+
+function Session({ sid, index, activeId, reload }) {
+  const [s, setS] = useState(null);
+  const [view, setView] = useState(null);
+  useEffect(() => { api('/seminar/' + sid).then(setS).catch(fail); }, [sid]);
+  if (!s) return null;
+  const live = s.teachers.filter((t) => !t.error);
+  const dropped = s.teachers.filter((t) => t.error);
+  const several = live.length > 1;
+  const use = async (kid, msg) => {
+    try { await api(`/seminar/knowledge/${kid || 0}/restore`, { method: 'POST' }); reload(); toast(msg); } catch (e) { fail(e); }
+  };
+  const inUse = activeId === s.knowledge_after; // this seminar's notebook is the one the model is using now
+  const canAdopt = !inUse && (activeId || null) === (s.knowledge_before || null); // nothing has changed since this seminar
+  const added = s.rules_after.filter((r) => !s.rules_before.includes(r));
+  const rt = s.retest;
+
+  return html`<div class="stack" style="gap:18px">
+    <div class="card stack">
+      <h2>第 ${index} 場的評審比較</h2>
+      <p class="small muted">同一批照片、同一份題目，第一輪各自獨立評分的結果。${several
+        ? '「和其他評審」是它跟其餘評審平均的比較：排序一致度高、分差小，代表它的判斷有共識；分數範圍窄代表它把照片都打得差不多，沒有鑑別度。'
+        : '只有一位評審時無法互相比較；到設定把另一個模型或另一個 effort 加進評審團，就能在這裡並排比較。'}</p>
+      <div class="scroll-x"><table class="compare"><thead><tr><th></th><th>模型</th><th>平均</th><th>分數範圍</th>
+        ${several ? html`<th>和其他評審：排序</th><th>分差</th><th>偏高/偏低</th>` : ''}
+        <th>讀過別人後修正</th><th>輸入 tokens</th><th>輸出 tokens</th><th>秒</th></tr></thead>
+        <tbody>
+          ${live.map((t) => html`<tr>
+            <td><b>${t.label}</b></td><td>${t.name}${t.lead ? html` <span class="chip cloud">寫建議</span>` : ''}</td>
+            <td class="num">${t.mean.toFixed(1)}</td><td class="num">${t.lo}–${t.hi}</td>
+            ${several ? html`<td class="num">${rank(t.peers.rank)}</td><td class="num">${gap(t.peers.gap)}</td><td class="num">${signed(t.peers.bias.overall)}</td>` : ''}
+            <td class="num">${t.moved.toFixed(1)} 分</td><td class="num">${n0(t.tokens_in)}</td><td class="num">${n0(t.tokens_out)}</td><td class="num">${Math.round(t.seconds)}</td></tr>`)}
+          <tr class="local-row"><td><b>地端</b></td><td>${s.local.model} <span class="chip local">在這台電腦上</span></td>
+            <td class="num">${s.local.mean.toFixed(1)}</td><td class="num">${s.local.lo}–${s.local.hi}</td>
+            ${several ? html`<td class="num">${rank(s.r1.rank)}</td><td class="num">${gap(s.r1.gap)}</td><td class="num">${signed(s.r1.bias.overall)}</td>` : ''}
+            <td class="num">${s.local.moved.toFixed(1)} 分</td><td class="num muted">0</td><td class="num muted">0</td><td></td></tr>
+        </tbody></table></div>
+      ${!several && html`<p class="small">地端模型獨自評分時，和這位評審的排序一致度 <b>${rank(s.r1.rank)}</b>、平均分差 <b>${gap(s.r1.gap)}</b>；
+        讀過評審的評語後是 ${rank(s.r2.rank)}、${gap(s.r2.gap)}。</p>`}
+      ${dropped.map((t) => html`<div class="note bad">${t.name} 沒有完成，這場沒有算它：${t.error}</div>`)}
+    </div>
+
+    <div class="card stack review">
+      <h2>${(s.teachers.find((t) => t.lead) || {}).name || '評審'} 給地端模型的建議</h2>
+      <div class="headline">${s.advice.summary}</div>
+      ${s.advice.did_well.length > 0 && html`<div><h3>做得好、要保持的</h3><ul class="plain">${s.advice.did_well.map((x) => html`<li>${x}</li>`)}</ul></div>`}
+      ${s.advice.habits.length > 0 && html`<div><h3>反覆出現的毛病</h3>
+        <ol class="problems">${s.advice.habits.map((h) => html`<li><b>${h.pattern}</b>
+          <p class="muted">${h.evidence}</p><p><span class="chip local">改成</span>　${h.correction}</p></li>`)}</ol></div>`}
+      ${s.advice.rules.length > 0 && html`<div><h3>評審建議的原則</h3><ol class="rules">${s.advice.rules.map((r) => html`<li>${r}</li>`)}</ol></div>`}
+      ${s.advice.copying && html`<p class="small muted">第二輪是思考過還是照抄：${s.advice.copying}</p>`}
+    </div>
+
+    <div class="card stack">
+      <h2>地端模型讀完之後</h2>
+      ${s.written_by === 'local'
+        ? html`${s.reflection && html`<p>「${s.reflection}」</p>`}
+            <p class="small muted">它把筆記從 ${s.rules_before.length} 條改寫成 ${s.rules_after.length} 條，其中 ${added.length} 條是新的或改寫過的。</p>`
+        : html`<div class="note">地端模型這次沒有寫出可用的筆記，所以直接採用了評審建議的原則，接在原有的筆記前面。</div>`}
+      <ol class="rules">${s.rules_after.map((r) => html`<li class=${added.includes(r) ? 'new' : ''}>${r}${added.includes(r) ? html` <span class="chip local">新</span>` : ''}</li>`)}</ol>
+      ${rt && html`<div class="note ${rt.verdict === 'worse' ? 'bad' : 'local'}">
+        <b>複習：帶著新筆記獨自重評同一批照片，${VERDICT[rt.verdict][0]}。</b>
+        和評審團第二輪的結論相比，排序一致度 ${rank(rt.before.rank)} → ${rank(rt.after.rank)}，平均分差 ${gap(rt.before.gap)} → ${gap(rt.after.gap)}${
+          rt.after.bias && Math.abs(rt.after.bias.overall) >= 0.5 ? `，整體分數平均${rt.after.bias.overall > 0 ? '偏高' : '偏低'} ${Math.abs(rt.after.bias.overall).toFixed(1)} 分` : ''}。
+        <span class="muted">這批照片它才剛討論過，所以這只能看出筆記有沒有把它帶往對的方向；真正的考試是下一場研習的獨自評分。</span></div>`}
+      ${!rt && html`<p class="small faint">這場沒有完成複習（地端模型中途沒有回應），所以新筆記直接採用了。</p>`}
+      ${!s.adopted && html`<div class="note bad"><b>這一版筆記沒有採用。</b>
+        帶著它重評反而離評審團更遠，所以地端模型繼續用這場之前的筆記；這一版留在上方筆記的「其他版本」裡。
+        ${canAdopt ? html`<div style="margin-top:8px"><button class="btn sm" onClick=${() => use(s.knowledge_after, '已改用這一版筆記。')}>還是採用這一版</button></div>` : ''}</div>`}
+      ${s.adopted && inUse && html`<div><button class="btn ghost sm" onClick=${() => use(s.knowledge_before, '已回到這場研習之前的筆記。')}>不要這一版，回到這場之前的筆記</button></div>`}
+    </div>
+
+    <div class="card stack">
+      <h2>逐張紀錄</h2>
+      <p class="small muted">每張照片六個面向的分數。「評審團」是所有評審的平均。點開看每一位寫了什麼、第二輪改了什麼。</p>
+      ${s.photo_ids.map((pid, i) => html`<${PhotoRecord} key=${pid} s=${s} pid=${pid} no=${i + 1} live=${live} onOpen=${() => setView({ ids: s.photo_ids, index: i })} />`)}
+    </div>
+    ${view && html`<${PhotoViewer} ids=${view.ids} index=${view.index} onClose=${() => setView(null)} />`}
+  </div>`;
+}
+
+function PhotoRecord({ s, pid, no, live, onOpen }) {
+  const p = s.photos[pid];
+  if (!p) return null;
+  const num = (v) => (v == null ? '' : Number.isInteger(v) ? v : v.toFixed(1));
+  const row = (label, e, cls) => e && html`<tr class=${cls || ''}><td>${label}</td>${s.dims.map(([k]) => html`<td class="num">${num(e[k] ?? (e.scores ? e.scores[k] : null))}</td>`)}</tr>`;
+  const said = (who, e, cls) => e && html`<div class="said ${cls || ''}"><b>${who}</b>
+    <span>優點：${e.strengths}</span><span>缺點：${e.weaknesses}</span><span>改進：${e.improve}</span>
+    ${e.stance ? html`<span class="muted">${e.stance}。${e.changed}</span>` : ''}</div>`;
+  return html`<details class="record"><summary>
+      <img loading="lazy" src=${thumb(pid)} alt="" onClick=${(e) => { e.preventDefault(); onOpen(); }} />
+      <span class="grow"><b>照片 ${no}</b>
+        <span class="chip local" style="margin-left:12px">地端 ${p.local1.scores.overall} → ${p.local2.scores.overall}${p.local3 ? ` → ${p.local3.scores.overall}` : ''}</span>
+        <span class="chip cloud" style="margin-left:6px">評審團 ${p.panel1.overall.toFixed(1)} → ${p.panel2.overall.toFixed(1)}</span></span>
+      <span class="small faint">整體分數：第一輪 → 第二輪${p.local3 ? ' → 複習' : ''}</span></summary>
+    <div class="scroll-x"><table class="scores"><thead><tr><th></th>${s.dims.map(([, zh]) => html`<th>${zh}</th>`)}</tr></thead><tbody>
+      ${row('地端：第一輪（獨自）', p.local1, 'local-row')}
+      ${row('評審團：第一輪', p.panel1)}
+      ${row('地端：第二輪', p.local2, 'local-row')}
+      ${row('評審團：第二輪', p.panel2)}
+      ${row('地端：複習（帶新筆記）', p.local3, 'local-row')}
+    </tbody></table></div>
+    <div class="saids">
+      ${said('地端，第一輪', p.local1, 'local')}
+      ${live.map((t) => said(`${t.label}，第一輪`, (p.t[t.i] || {}).r1))}
+      ${said('地端，第二輪', p.local2, 'local')}
+      ${live.map((t) => said(`${t.label}，第二輪`, (p.t[t.i] || {}).r2))}
+      ${said('地端，複習', p.local3, 'local')}
+    </div>
+  </details>`;
+}

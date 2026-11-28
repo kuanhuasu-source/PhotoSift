@@ -464,3 +464,31 @@ iframe.sheet { width: 100%; height: 62vh; border: 0; border-radius: 8px; backgro
 .pickgrid .chip { position: absolute; left: 5px; bottom: 5px; height: 18px; font-size: 11px; background: rgba(0,0,0,.72); color: #fff; }
 .pickgrid .chip.bad { color: var(--bad); }
 img.posterprev { display: block; max-width: 100%; max-height: 68vh; margin: 0 auto; border-radius: 3px; box-shadow: 0 4px 30px rgba(0,0,0,.55); }
+
+/* seminar */
+.chip.good { background: rgba(124,196,127,.15); color: var(--good); }
+.notebook { background: var(--panel-2); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+ol.rules { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 5px; line-height: 1.55; }
+ol.rules li::marker { color: var(--local); font-weight: 650; }
+ol.rules.small { font-size: 12.5px; color: var(--muted); }
+.version { border-top: 1px solid var(--line); padding-top: 8px; }
+.scroll-x { overflow-x: auto; }
+table.compare th, table.compare td, table.scores th, table.scores td { white-space: nowrap; padding-right: 16px; }
+table.compare td:nth-child(2) { white-space: normal; min-width: 220px; }
+table.history th, table.history td { white-space: nowrap; padding-right: 14px; }
+table.history td:nth-child(3) { white-space: normal; min-width: 240px; }
+tr.local-row td { color: var(--local); }
+tr.sel td { background: var(--panel-2); }
+table.scores { width: auto; font-size: 13px; }
+table.scores td, table.scores th { padding-top: 5px; padding-bottom: 5px; }
+details.record { border-top: 1px solid var(--line); padding: 10px 0 4px; }
+details.record > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
+details.record > summary::-webkit-details-marker { display: none; }
+details.record > summary img { width: 84px; height: 56px; object-fit: cover; border-radius: 5px; flex: none; }
+details.record[open] > summary { margin-bottom: 10px; }
+.saids { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 8px; margin-top: 10px; }
+.said { background: var(--panel-2); border-left: 3px solid var(--accent); border-radius: 0 6px 6px 0; padding: 8px 12px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; line-height: 1.5; }
+.said.local { border-left-color: var(--local); }
+.panel-row { display: grid; grid-template-columns: 64px 120px 150px minmax(180px, 1fr) 150px auto auto; gap: 8px; align-items: center; }
+.panel-row select, .panel-row input { width: 100%; }
+@media (max-width: 900px) { .panel-row { grid-template-columns: 1fr 1fr; } }

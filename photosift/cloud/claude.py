@@ -17,8 +17,9 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 class ClaudeProvider(Provider):
     name = "claude"
 
-    def __init__(self, model: str, api_key: str | None):
+    def __init__(self, model: str, api_key: str | None, effort: str = ""):
         self.model = model or "claude-opus-5-5"
+        self.effort = effort
         # Without a stored key the SDK still resolves ANTHROPIC_API_KEY or an `ant auth login` profile.
         self.client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
 
@@ -34,7 +35,7 @@ class ClaudeProvider(Provider):
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": content}],
-            output_config={"format": {"type": "json_schema", "schema": schema}},
+            output_config={"format": {"type": "json_schema", "schema": schema}, **({"effort": self.effort} if self.effort else {})},
         )
         t0 = time.time()
         try:

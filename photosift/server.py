@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (cloud, config, contest, editing, exhibition, export, grouping, imaging, local_vlm, mentor, pipeline, retouch,
-               shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
+               seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
 from .db import photo_dict
@@ -209,6 +209,15 @@ class HandInIn(BaseModel):
     zip: bool = False
 
 
+class SeminarIn(BaseModel):
+    photo_ids: list[int] | None = None
+    n: int = seminar.DEFAULT_PHOTOS
+
+
+class RulesIn(BaseModel):
+    rules: list[str]
+
+
 class WizardIn(BaseModel):
     draft: dict = {}
     text: str = ""
@@ -298,14 +307,7 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
 
     def _has_key(provider: str) -> bool:
         """Whether the chosen way of reaching this provider is set up: a key, or the command-line tool."""
-        if cloud.via_cli(ctx.settings, provider):
-            from .cloud.cli import find_cli
-
-            return find_cli(provider, ctx.settings.cloud.cli_paths.get(provider, "")) is not None
-        if config.get_api_key(provider):
-            return True
-        # Claude can also sign in through an `ant auth login` profile, which the SDK finds itself.
-        return provider == "claude" and (Path.home() / ".config" / "anthropic").exists()
+        return cloud.ready(ctx.settings, cloud.spec_of(ctx.settings, {"provider": provider}))
 
     @app.get("/api/job")
     def job():
@@ -1192,6 +1194,41 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
                              {k: fields[k] for k in contest.BRIEF_EXTRA})  # fmt: skip
         return contest.state(ctx, cid)
 
+    # --------------------------------------------------------------- seminar
+
+    @app.get("/api/seminar")
+    def seminar_overview(n: int = seminar.DEFAULT_PHOTOS):
+        """The notebook, past seminars, and what the next one would send out."""
+        return {**seminar.overview(ctx), "outgoing": seminar.outgoing(ctx, n)}
+
+    @app.post("/api/seminar/run")
+    def seminar_run(body: SeminarIn):
+        def run(job):
+            job.stage = "模型研習"
+            return seminar.run(ctx, body.photo_ids, body.n, job.progress, job.cancelled)
+
+        return jobs.submit("seminar", "模型研習", run).to_dict()
+
+    @app.get("/api/seminar/{sid}")
+    def seminar_get(sid: int):
+        try:
+            return seminar.get(ctx, sid)
+        except KeyError:
+            raise HTTPException(404, "找不到這場研習")
+
+    @app.put("/api/seminar/knowledge")
+    def seminar_rules(body: RulesIn):
+        """The user edits the notebook by hand. It becomes a new version, like any other change."""
+        return seminar.save_knowledge(ctx, body.rules, "", "user")
+
+    @app.post("/api/seminar/knowledge/{kid}/restore")
+    def seminar_restore(kid: int):
+        """Puts an earlier version of the notebook back in use. 0 means the time before there was one."""
+        try:
+            return seminar.restore(ctx, kid or None)
+        except KeyError:
+            raise HTTPException(404, "找不到這個版本")
+
     # -------------------------------------------------------------- settings
 
     @app.get("/api/settings")
@@ -1200,6 +1237,11 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             "settings": ctx.settings.model_dump(),
             "keys": {p: config.key_source(p) for p in cloud.PROVIDERS},
             "providers": cloud.LABELS,
+            "efforts": {f"{p}/{a}": v for (p, a), v in cloud.EFFORTS.items()},
+            "suggested": cloud.SUGGESTED,
+            "cli_capable": list(cloud.CLI_CAPABLE),
+            "panel": [{**sp, "name": cloud.describe(sp)} for sp in cloud.panel_specs(ctx.settings)],
+            "max_panel": cloud.MAX_PANEL,
         }
 
     @app.put("/api/settings")
@@ -1241,11 +1283,11 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         return cli_status(provider, ctx.settings.cloud.cli_paths.get(provider, ""))
 
     @app.post("/api/cloud/test")
-    def cloud_test():
-        """One tiny real request (text plus a small generated picture) through the current provider."""
+    def cloud_test(body: dict | None = None):
+        """One tiny real request (text plus a small generated picture): the current provider, or the one `spec` describes."""
         from PIL import Image as _Image
 
-        prov = cloud.get_provider(ctx.settings)
+        prov = cloud.build(ctx.settings, (body or {}).get("spec"))
         swatch = _Image.new("RGB", (96, 96), (200, 40, 40))
         schema = {
             "type": "object",

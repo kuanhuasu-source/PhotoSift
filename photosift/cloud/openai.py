@@ -14,8 +14,9 @@ from .http import post_json
 class OpenAIProvider(Provider):
     name = "openai"
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
+    def __init__(self, model: str, api_key: str | None, base_url: str, effort: str = ""):
         self.model = model
+        self.effort = effort
         self.key = api_key
         self.base = base_url.rstrip("/")
 
@@ -40,6 +41,8 @@ class OpenAIProvider(Provider):
             "response_format": {"type": "json_schema", "json_schema": {"name": "result", "strict": True, "schema": schema}},
             "max_completion_tokens": max_tokens,
         }
+        if self.effort:
+            body["reasoning_effort"] = self.effort
         t0 = time.time()
         d = post_json(f"{self.base}/chat/completions", body, self._headers(), "GPT")
         choice = (d.get("choices") or [{}])[0]

@@ -176,6 +176,28 @@ CREATE TABLE IF NOT EXISTS exhibition_works (
     PRIMARY KEY (exhibition_id, photo_id)
 );
 
+-- A seminar: the on-device model and one or more external models critique the same photos twice.
+CREATE TABLE IF NOT EXISTS seminars (
+    id INTEGER PRIMARY KEY,
+    created_at REAL NOT NULL,
+    photo_ids TEXT NOT NULL,    -- json
+    data TEXT NOT NULL,         -- json: every critique, the teachers, the agreement figures, the advice
+    provider TEXT, model TEXT,  -- the teacher who wrote the advice
+    local_model TEXT,
+    tokens INTEGER NOT NULL DEFAULT 0
+);
+
+-- What the on-device model has learned about judging, one row per version. Only one is active.
+CREATE TABLE IF NOT EXISTS knowledge (
+    id INTEGER PRIMARY KEY,
+    created_at REAL NOT NULL,
+    seminar_id INTEGER,
+    rules TEXT NOT NULL,        -- json: a short list of principles
+    reflection TEXT,
+    source TEXT,                -- seminar | teacher | user | restored
+    active INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS cloud_calls (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,

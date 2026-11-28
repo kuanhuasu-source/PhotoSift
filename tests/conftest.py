@@ -169,14 +169,20 @@ class FakeProvider:
     name = "fake"
     model = "fake-cloud"
 
-    def __init__(self):
+    def __init__(self, model: str = "fake-cloud", bias: int = 0, fail: str = "", cover: int = 0):
         self.calls: list[dict] = []
+        self.model = model
+        self.bias = bias  # how much more generous this one is than the plain fake
+        self.fail = fail  # "always" or "round2": a seminar teacher that cannot be reached
+        self.cover = cover  # reviews only this many photos; 0 means all
 
     def generate(self, *, system, parts, schema, max_tokens=16000):
         from photosift.cloud import CloudResult, Img
 
         images = [p for p in parts if isinstance(p, Img)]
-        ids = [int(p.split("照片編號 ")[1].split("：")[0]) for p in parts if isinstance(p, str) and p.startswith("照片編號 ")]
+        import re as _re
+
+        ids = [int(m.group(1)) for p in parts if isinstance(p, str) and (m := _re.fullmatch(r"照片編號 (\d+)：", p.strip()))]
         self.calls.append({"images": len(images), "ids": ids, "props": list(schema["properties"]),
                            "text": "\n".join(p for p in parts if isinstance(p, str))})  # fmt: skip
         props = schema["properties"]
@@ -260,6 +266,33 @@ class FakeProvider:
                 "exercises": [{"title": "練習穩定持機", "how": "同一個畫面連拍三張", "why": "模糊太多", "metric": "blur_rate"},
                               {"title": "寫拍攝筆記", "how": "每次拍完寫三行", "why": "養成習慣", "metric": "不存在的量測"}],
             }
+        elif "reviews" in props:  # seminar: a critique per photo, the second round with a stance
+            item = props["reviews"]["items"]["properties"]
+            text = "\n".join(p for p in parts if isinstance(p, str))
+            if not ids:  # round 2 names the photos in one block of text
+                import re
+
+                ids = [int(n) for n in re.findall(r"^照片編號 (\d+)", text, flags=re.M)]
+            if self.fail == "always" or (self.fail == "round2" and "stance" in item):
+                from photosift.cloud import CloudError
+
+                raise CloudError("這位評審連不上")
+            data = {"reviews": []}
+            for pid in ids[: self.cover or None]:
+                row = {"id": pid}
+                for k, spec in item.items():
+                    if k == "id":
+                        continue
+                    if spec["type"] == "integer":
+                        row[k] = max(1, min(10, 3 + (pid * 7) % 6 + self.bias + (1 if "stance" in item else 0)))
+                    else:
+                        row[k] = spec["enum"][1] if "enum" in spec else f"{self.model} 對 {pid} 的{k}"
+                data["reviews"].append(row)
+        elif "habits" in props:  # seminar: advice for the on-device model
+            data = {"summary": "看得到主體，但分數都擠在中間", "did_well": ["會指出畫面裡具體的東西"],
+                    "habits": [{"pattern": "分數缺乏鑑別度", "evidence": "照片 1、2", "correction": "先排出最好和最差的再給分"}],
+                    "rules": ["1. 先找出主體，主體不明確的照片整體不超過 5 分", "光線平淡時光線分數不超過 5 分", "光線平淡時光線分數不超過 5 分", "x" * 200],
+                    "copying": "有經過思考"}  # fmt: skip
         elif "notes" in props:
             data = {"notes": "請把技術分數打嚴一點", "observations": ["技術分數偏高"]}
         elif "verdict" in props:
@@ -276,11 +309,12 @@ class FakeProvider:
 
 @pytest.fixture
 def fakes(monkeypatch):
-    from photosift import contest, exhibition, local_vlm, mentor, retouch, submission
+    from photosift import cloud, contest, exhibition, local_vlm, mentor, retouch, submission
 
     vlm = FakeVLM()
     prov = FakeProvider()
     monkeypatch.setattr(local_vlm, "LocalVLM", lambda *a, **k: vlm)
+    monkeypatch.setattr(cloud, "build", lambda *a, **k: prov)  # a seminar builds its teachers through this
     monkeypatch.setattr(contest, "get_provider", lambda *a, **k: prov)
     monkeypatch.setattr(retouch, "get_provider", lambda *a, **k: prov)
     monkeypatch.setattr(submission, "get_provider", lambda *a, **k: prov)

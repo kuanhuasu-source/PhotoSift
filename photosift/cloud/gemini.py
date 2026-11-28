@@ -16,8 +16,9 @@ BASE = "https://generativelanguage.googleapis.com/v1beta"
 class GeminiProvider(Provider):
     name = "gemini"
 
-    def __init__(self, model: str, api_key: str | None):
+    def __init__(self, model: str, api_key: str | None, effort: str = ""):
         self.model = model or "gemini-flash-latest"
+        self.effort = effort
         self.key = api_key
 
     def _headers(self) -> dict:
@@ -41,6 +42,8 @@ class GeminiProvider(Provider):
                 "maxOutputTokens": max_tokens,
             },
         }
+        if self.effort:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": self.effort}
         t0 = time.time()
         d = post_json(f"{BASE}/models/{self.model}:generateContent", body, self._headers(), "Gemini")
         cands = d.get("candidates") or []

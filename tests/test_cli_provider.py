@@ -99,6 +99,32 @@ print(json.dumps({"type": "thread.started"}))
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 900, "cached_input_tokens": 0, "output_tokens": 80}}))
 '''
 
+FAKE_GEMINI = FAKER + r'''
+argv = sys.argv[1:]
+mode = os.environ.get("FAKE_MODE", "ok")
+if argv == ["--version"]:
+    print("0.71.1"); sys.exit(0)
+prompt = sys.stdin.read()
+named = re.findall(r"@(\S+\.jpg)", prompt)
+assert all(open(f, "rb").read(2) == b"\xff\xd8" for f in named)  # every photo named in the prompt is in the folder
+record(tool="gemini", argv=argv, prompt=prompt, files=named, cwd=os.getcwd(), api_key_visible="GEMINI_API_KEY" in os.environ)
+if mode == "error":
+    print(json.dumps({"error": {"type": "Error", "message": "Please set an Auth method", "code": 41}})); sys.exit(41)
+schema = json.loads(prompt[prompt.index("JSON Schema：") + len("JSON Schema："):])
+ids = [int(x) for x in re.findall(r"照片編號 (\d+)", prompt)]
+data = fake(schema, ids)
+if mode == "partial":
+    data.pop("score")
+text = json.dumps(data, ensure_ascii=False)
+if mode != "bare":
+    text = "好的，這是我的回答：\n```json\n" + text + "\n```"
+sys.stderr.write("Warning: 256-color support not detected.\n")
+print(json.dumps({"session_id": "s", "response": "not json at all" if mode == "garbage" else text, "stats": {"models": {
+    "gemini-3.8-flash": {"tokens": {"input": 300, "prompt": 24000, "candidates": 120, "total": 24500, "cached": 0, "thoughts": 380, "tool": 0}},
+    "gemini-3.5-flash-lite": {"tokens": {"input": 50, "prompt": 900, "candidates": 10, "total": 910, "cached": 0, "thoughts": 0, "tool": 0}}}}},
+    ensure_ascii=False, indent=2))
+'''
+
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 SCHEMA = {
     "type": "object",
@@ -110,10 +136,10 @@ SCHEMA = {
 
 @pytest.fixture
 def tools(tmp_path, monkeypatch):
-    """Stand-in `claude` and `codex` programs, plus a log of how they were called."""
+    """Stand-in `claude`, `codex` and `gemini` programs, plus a log of how they were called."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):
+    for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX), ("gemini", FAKE_GEMINI)):
         f = bin_dir / name
         f.write_text(f"#!{sys.executable}\n# -*- coding: utf-8 -*-\n{body}", "utf-8")
         f.chmod(f.stat().st_mode | stat.S_IXUSR)
@@ -122,7 +148,7 @@ def tools(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
 
     class Tools:
-        claude, codex = str(bin_dir / "claude"), str(bin_dir / "codex")
+        claude, codex, gemini = str(bin_dir / "claude"), str(bin_dir / "codex"), str(bin_dir / "gemini")
 
         @staticmethod
         def calls():
@@ -198,6 +224,43 @@ def test_codex_cli_attaches_images(tools, monkeypatch):
         p.generate(system="s", parts=["x"], schema=SCHEMA)
 
 
+def test_gemini_cli_names_photos_in_the_prompt(tools, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "a-key-the-tool-may-use")
+    p = cli_mod.GeminiCLIProvider(model="gemini-3.8-flash", path=tools.gemini, effort="high")
+    res = p.generate(system="你是評審", parts=["說明", "照片編號 12：", Img(JPEG), "照片編號 7：", Img(JPEG), "請評分"], schema=SCHEMA)
+    assert res.data == {"caption": "測試", "score": 6} and res.images == 2  # read out of a fenced, chatty answer
+    assert (res.input_tokens, res.output_tokens) == (24900, 510) and res.model == "gemini-3.8-flash（命令列）"  # thinking counts as output
+    call = tools.calls()[0]
+    a = call["argv"]
+    assert a[0] == "-p" and a[a.index("-o") + 1] == "json" and a[a.index("--approval-mode") + 1] == "plan" and "--skip-trust" in a
+    assert a[a.index("-m") + 1] == "gemini-3.8-flash" and p.effort == ""  # the tool has no effort setting, so none is claimed
+    assert call["files"] == ["photo_12.jpg", "photo_7.jpg"] and call["prompt"].startswith("你是評審")
+    assert json.loads(call["prompt"][call["prompt"].index("JSON Schema：") + len("JSON Schema：") :]) == SCHEMA
+    assert call["api_key_visible"] is True  # unlike the other two, a key is one of the ways this tool signs in
+    assert not Path(call["cwd"]).exists()
+    monkeypatch.setenv("FAKE_MODE", "bare")
+    assert cli_mod.GeminiCLIProvider(path=tools.gemini).generate(system="s", parts=["x"], schema=SCHEMA).data["score"] == 6
+    assert "-m" not in tools.calls()[-1]["argv"]
+    for mode, message in (("error", "Please set an Auth method"), ("garbage", "符合格式"), ("partial", "缺少必要的欄位")):
+        monkeypatch.setenv("FAKE_MODE", mode)
+        with pytest.raises(CloudError, match=message):
+            p.generate(system="s", parts=["x"], schema=SCHEMA)
+    with pytest.raises(CloudError, match="找不到 gemini"):
+        cli_mod.GeminiCLIProvider(path="/nonexistent/gemini").generate(system="s", parts=["x"], schema=SCHEMA)
+
+
+def test_effort_is_passed_to_the_tools(tools):
+    cli_mod.ClaudeCLIProvider(path=tools.claude, effort="xhigh").generate(system="s", parts=["x"], schema=SCHEMA)
+    a = tools.calls()[-1]["argv"]
+    assert a[a.index("--effort") + 1] == "xhigh"
+    cli_mod.CodexCLIProvider(path=tools.codex, effort="high").generate(system="s", parts=["照片編號 3：", Img(JPEG)], schema=SCHEMA)
+    a = tools.calls()[-1]["argv"]
+    assert a[a.index("-c") + 1] == 'model_reasoning_effort="high"' and a.index("-c") < a.index("-i") and a[-2:] == ["--color", "never"]
+    cli_mod.ClaudeCLIProvider(path=tools.claude).generate(system="s", parts=["x"], schema=SCHEMA)
+    cli_mod.CodexCLIProvider(path=tools.codex).generate(system="s", parts=["x"], schema=SCHEMA)
+    assert "--effort" not in tools.calls()[-2]["argv"] and "-c" not in tools.calls()[-1]["argv"]  # empty: the tool's own default
+
+
 def test_login_status(tools, monkeypatch):
     s = cli_mod.cli_status("claude", tools.claude)
     assert s["found"] == tools.claude and s["logged_in"] is True and "ultra" in s["detail"]
@@ -207,17 +270,37 @@ def test_login_status(tools, monkeypatch):
     assert cli_mod.cli_status("openai", tools.codex)["logged_in"] is False
     missing = cli_mod.cli_status("claude", "/nonexistent/claude")
     assert missing["found"] is None and "claude" in missing["detail"]
+    g = cli_mod.cli_status("gemini", tools.gemini)  # it cannot report its login, so that is left unknown
+    assert g["found"] == tools.gemini and g["logged_in"] is None and "0.71.1" in g["detail"]
 
 
 def test_provider_choice_follows_settings(tools):
     s = config.Settings()
     assert type(cloud.get_provider(s, "claude")).__name__ == "ClaudeProvider"
-    s.cloud.access["claude"] = "cli"
-    s.cloud.access["gemini"] = "cli"  # not offered for Gemini: stays on the API
-    assert type(cloud.get_provider(s, "claude")).__name__ == "ClaudeCLIProvider"
     assert type(cloud.get_provider(s, "gemini")).__name__ == "GeminiProvider"
+    s.cloud.access["claude"] = "cli"
+    s.cloud.access["gemini"] = "cli"
+    s.cloud.efforts["claude"] = "high"
+    claude = cloud.get_provider(s, "claude")
+    assert type(claude).__name__ == "ClaudeCLIProvider" and claude.effort == "high"
+    assert type(cloud.get_provider(s, "gemini")).__name__ == "GeminiCLIProvider"
+    # a seminar's panel names each teacher in full, whatever the provider in use is set to
+    assert type(cloud.build(s, {"provider": "claude", "access": "api", "model": "claude-sonnet-5-5"})).__name__ == "ClaudeProvider"
     s.cloud.access["openai"] = "cli"
     assert type(cloud.get_provider(s, "openai")).__name__ == "CodexCLIProvider"
+
+
+def test_connection_test_can_name_a_panel_member(ctx, tools):
+    """Settings can try one teacher of a seminar's panel without making it the provider in use."""
+    ctx.settings.cloud.provider = "claude"
+    ctx.settings.cloud.access["claude"] = "cli"
+    ctx.settings.cloud.cli_paths.update(claude=tools.claude, gemini=tools.gemini)
+    with TestClient(create_app(ctx)) as client:
+        t = client.post("/api/cloud/test", json={"spec": {"provider": "gemini", "access": "cli", "model": "gemini-3.8-flash"}}).json()
+        assert t["ok"] and t["model"] == "gemini-3.8-flash（命令列）" and t["tokens"] == 24900 + 510
+        assert client.post("/api/cloud/test").json()["model"].endswith("（訂閱）")  # no spec: the provider in use
+    assert [c["tool"] for c in tools.calls()] == ["gemini", "claude"]
+    assert [r["provider"] for r in ctx.db.all("SELECT provider FROM cloud_calls ORDER BY id")] == ["gemini", "claude"]
 
 
 def test_contest_runs_through_the_subscription_tool(ctx, library, tools, monkeypatch):
@@ -238,7 +321,7 @@ def test_contest_runs_through_the_subscription_tool(ctx, library, tools, monkeyp
         st = client.get("/api/status").json()["cloud"]
         assert st == {"provider": "claude", "label": "Claude", "via": "cli", "model": "", "has_key": True}
         assert client.get("/api/cli/claude").json()["logged_in"] is True
-        assert client.get("/api/cli/gemini").status_code == 404
+        assert client.get("/api/cli/gemini").json()["logged_in"] is None and client.get("/api/cli/nope").status_code == 404
 
         t = client.post("/api/cloud/test").json()
         assert t["ok"] and t["answer"] == {"colour": "測試", "ok": True} and t["model"].endswith("（訂閱）")
