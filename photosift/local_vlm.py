@@ -284,9 +284,12 @@ def _pick(v, allowed: list[str]) -> str | None:
     return v if v in allowed else None
 
 
-def annotate(vlm: LocalVLM, image: bytes) -> dict:
-    """One photo -> description, structured attributes and six craft scores. Returns the cleaned record."""
-    d = vlm.chat_json(ANNOTATE_SYSTEM, ANNOTATE_USER, [image], ANNOTATE_SCHEMA, max_tokens=900)
+def annotate(vlm: LocalVLM, image: bytes, guide: str = "") -> dict:
+    """One photo -> description, structured attributes and six craft scores. Returns the cleaned record.
+
+    `guide` is what the model has written in its notebook that applies to this photo, if anything.
+    """
+    d = vlm.chat_json(ANNOTATE_SYSTEM + guide, ANNOTATE_USER, [image], ANNOTATE_SCHEMA, max_tokens=900)
     out = {
         "v": ANNOTATION_V,
         "caption": str(d.get("caption", "")).strip()[:200],

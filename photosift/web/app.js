@@ -19,7 +19,12 @@ function jobSummary(j) {
     if (r.annotated) parts.push(`地端模型標註 ${r.annotated} 張`);
     return `分析完成：${parts.join('、')}。` + (r.annotate_error ? `（標註未執行：${r.annotate_error}）` : '');
   }
-  if (j.kind === 'annotate') return `地端模型標註了 ${r.annotated} 張` + (r.failed ? `，${r.failed} 張失敗` : '') + '。';
+  if (j.kind === 'annotate') {
+    const s = r.rescored;
+    return `地端模型標註了 ${r.annotated} 張` + (r.failed ? `，${r.failed} 張失敗` : '') + '。'
+      + (s ? `其中 ${s.photos} 張是重新標註：平均分數 ${s.mean_before} → ${s.mean_after}，${s.up} 張升了 5 分以上、${s.down} 張降了 5 分以上。` : '')
+      + (r.stale_left ? `還有 ${r.stale_left} 張的標註早於目前的筆記。` : '');
+  }
   if (j.kind === 'contest_local') return `地端評審完成：${r.scored} 張` + (r.agreement != null ? `，與外部評審的一致度 ${r.agreement}` : '') + '。';
   if (j.kind === 'contest_calibrate') return `校準完成：地端與外部評審的一致度 ${r.agreement_before ?? '—'}。`;
   if (j.kind === 'contest_finals') return '決選完成。';

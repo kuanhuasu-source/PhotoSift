@@ -255,6 +255,7 @@ CREATE TABLE IF NOT EXISTS cloud_calls (
 MIGRATIONS = {
     "photos": {
         "tz_offset": "INTEGER",                   # minutes east of UTC, when the camera recorded it
+        "vlm_kb": "TEXT",                         # fingerprint of the notebook rules the annotation was made with; NULL or '' is none
         "sun_elev": "REAL",                       # degrees above the horizon at capture
         "light": "TEXT",                          # night | blue | golden | day
         "meta_v": "INTEGER NOT NULL DEFAULT 0",   # which version of the EXIF reader filled this row

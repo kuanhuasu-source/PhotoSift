@@ -77,7 +77,7 @@ LATE_META = ("tz_offset", "shutter_s", "focal35", "exp_program", "exp_bias", "me
 # Everything derived from pixels is cleared when a file changes on disk.
 RESET = (
     "aesthetic_raw=NULL, aesthetic=NULL, category=NULL, category_top=NULL, group_id=NULL, group_size=1, "
-    "is_best=1, event_id=NULL, prefilter=NULL, caption=NULL, tags=NULL, vlm=NULL, vlm_model=NULL, vlm_score=NULL"
+    "is_best=1, event_id=NULL, prefilter=NULL, caption=NULL, tags=NULL, vlm=NULL, vlm_model=NULL, vlm_score=NULL, vlm_kb=NULL"
 )
 
 

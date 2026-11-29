@@ -7,7 +7,7 @@ from datetime import datetime
 import numpy as np
 from PIL import Image
 
-from photosift import grouping, imaging, ingest, pipeline, quality
+from photosift import grouping, imaging, ingest, notebook, pipeline, quality, seminar
 from photosift.jobs import Job
 
 from .conftest import make_photo
@@ -140,6 +140,46 @@ def test_annotate_uses_local_model_and_names_events(analysed, fakes):
     assert all(r["caption"] and r["vlm_model"] == "fake-vlm" and 10 <= r["vlm_score"] <= 100 for r in rows)
     assert out["events_titled"] >= 1
     assert ctx.db.val("SELECT COUNT(*) FROM events WHERE user_title=2 AND title LIKE '%測試活動'") >= 1
+
+
+def test_annotation_reads_the_notebook_and_can_catch_up_with_it(analysed, fakes):
+    ctx, _ = analysed
+    vlm, _ = fakes
+    first = pipeline.annotate(ctx, Job(1, "annotate", "t"))
+    assert first["annotated"] == 11 and "rescored" not in first and first["with_rules"] == 0 and first["stale_left"] == 0
+    assert not any("評審原則" in s for s in vlm.systems)  # no notebook yet, so nothing is added to what the model is told
+    assert pipeline.annotation_plan(ctx) == {"todo": 0, "stale": 0, "all": 11, "rules": 0}
+
+    # the notebook changes: every annotation now predates it, but nothing is redone unless asked
+    seminar.save_knowledge(ctx, ["主體要清楚"], "", "user")
+    assert pipeline.annotation_plan(ctx) == {"todo": 0, "stale": 11, "all": 11, "rules": 1}
+    assert pipeline.annotate(ctx, Job(2, "annotate", "t"))["annotated"] == 0
+
+    pid = ctx.db.val("SELECT id FROM photos WHERE vlm IS NOT NULL ORDER BY id DESC LIMIT 1")
+    ctx.db.run("UPDATE photos SET rating=4, flag='pick', vlm_score=1 WHERE id=?", (pid,))
+    seen = len(vlm.systems)
+    part = pipeline.annotate(ctx, Job(3, "annotate", "t"), limit=4, refresh=True)
+    assert part["annotated"] == 4 and part["stale_left"] == 7 and part["with_rules"] == 1
+    assert all("主體要清楚" in s for s in vlm.systems[seen:seen + 4])  # it looked again with its notebook in front of it
+    r = ctx.db.one("SELECT rating, flag, vlm_score, vlm_kb FROM photos WHERE id=?", (pid,))
+    assert (r["rating"], r["flag"]) == (4, "pick") and r["vlm_score"] >= 10 and r["vlm_kb"]  # the user's own marks stay; picks go first
+    assert part["rescored"]["photos"] == 4 and part["rescored"]["up"] == 1 and part["rescored"]["down"] == 0
+    assert part["rescored"]["mean_after"] > part["rescored"]["mean_before"]  # what the change did to the scores is reported
+
+    rest = pipeline.annotate(ctx, Job(4, "annotate", "t"), refresh=True)
+    assert rest["annotated"] == 7 and rest["stale_left"] == 0 and pipeline.annotation_plan(ctx)["stale"] == 0
+    assert pipeline.annotate(ctx, Job(5, "annotate", "t"), refresh=True)["annotated"] == 0  # caught up: nothing to do
+
+    # putting the notebook away makes them stale the other way; redoing everything does not depend on any of this
+    seminar.restore(ctx, None)
+    assert pipeline.annotation_plan(ctx)["stale"] == 11
+    assert pipeline.annotate(ctx, Job(6, "annotate", "t"), redo=True)["annotated"] == 11 and pipeline.annotation_plan(ctx)["stale"] == 0
+
+    # a rule for one kind of photo only touches the photos it applies to
+    seminar.save_knowledge(ctx, [{"text": "逆光時看輪廓", "when": "逆光的照片", "when_en": "a backlit photo"}], "", "user")
+    q = pipeline.annotation_queue(ctx)
+    hit = [p for p in q["order"] if notebook.guide(ctx, p, "judge", q["rules"])]
+    assert set(q["stale"]) == set(hit) and len(hit) < 11
 
 
 def test_user_event_title_survives_regrouping(analysed):

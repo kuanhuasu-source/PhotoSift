@@ -1,7 +1,7 @@
 // The seminar: the on-device model and a panel of external models critique the user's picks twice,
 // and the on-device model keeps a short notebook of what it learned.
 import { html, useState, useEffect, useCallback, api, fail, toast, useApp, Icon, Dialog, thumb, n0 } from './ui.js';
-import { PhotoViewer } from './library.js';
+import { PhotoViewer, AnnotateDialog } from './library.js';
 
 export const when = (ts) => new Date(ts * 1000).toLocaleDateString('zh-TW');
 const SOURCE = { seminar: '研習後它自己寫的', teacher: '直接採用評審的建議', user: '你手動編輯', masters: '研讀大師作品後寫的' };
@@ -159,6 +159,8 @@ export function Notebook({ o, reload, kind = 'judge' }) {
   const general = rules.filter((r) => !r.when_en);
   const specific = rules.filter((r) => r.when_en);
   const [edit, setEdit] = useState(null); // { id, text } for the rule being reworded; id 0 is a new one
+  const [annotating, setAnnotating] = useState(false);
+  const { status, running } = useApp();
   const save = async (next, msg = '筆記已更新。') => {
     try { await api('/seminar/knowledge' + q, { method: 'PUT', body: { rules: next } }); setEdit(null); reload(); toast(msg); } catch (e) { fail(e); }
   };
@@ -196,7 +198,11 @@ export function Notebook({ o, reload, kind = 'judge' }) {
       <button class="btn primary sm" onClick=${commit}>加入</button><button class="btn sm" onClick=${() => setEdit(null)}>取消</button></div>`}
     ${rules.length > 0 && html`
       ${k.reflection && html`<p class="small muted">它最近一次的心得：「${k.reflection}」</p>`}
-      <p class="small faint">${'筆記會一直累積：每場研習只新增幾條、改寫指定的幾條，其餘不動。' + N.about + '每場研習後它會帶著新筆記再做一次，變差的那一場不會自動採用。'}</p>`}
+      <p class="small faint">${'筆記會一直累積：每場研習只新增幾條、改寫指定的幾條，其餘不動。' + N.about + '每場研習後它會帶著新筆記再做一次，變差的那一場不會自動採用。'}</p>
+      ${kind === 'judge' && html`<div class="row wrap gap-s"><button class="btn local sm" disabled=${running || !(status && status.local.ok)} onClick=${() => setAnnotating(true)}>
+          <${Icon} name="chip" size=${13} /> 用現在的筆記重新標註相片庫</button>
+        <span class="small muted">相片庫裡每張照片的分數和屬性，是標註當時的筆記決定的。筆記改了之後，可以讓地端模型把受影響的照片重新看一遍，不花 token。</span></div>`}
+      ${annotating && html`<${AnnotateDialog} start="stale" onClose=${() => setAnnotating(false)} />`}`}
     ${o.versions.filter((v) => !v.active).length > 0 && !edit && html`<details>
       <summary class="small muted" style="cursor:pointer">其他版本（${o.versions.filter((v) => !v.active).length}）</summary>
       <div class="stack gap-s" style="margin-top:8px">${o.versions.filter((v) => !v.active).map((v) => html`<div class="version">

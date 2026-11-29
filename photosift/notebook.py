@@ -15,6 +15,7 @@ editing them.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -175,6 +176,11 @@ def for_photo(ctx: Ctx, rules: list[dict], pid: int | None) -> list[dict]:
 
 def lines(rules: list[dict]) -> str:
     return "\n".join(f"- （{r['when']}）{r['text']}" if r["when_en"] and r["when"] else f"- {r['text']}" for r in rules)
+
+
+def mark(guide_text: str) -> str:
+    """A short fingerprint of the rules a photo was looked at with. Empty when there were none."""
+    return hashlib.sha1(guide_text.encode()).hexdigest()[:12] if guide_text else ""
 
 
 def guide(ctx: Ctx, pid: int | None = None, kind: str = "judge", rules: list[dict] | None = None) -> str:

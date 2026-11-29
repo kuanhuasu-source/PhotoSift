@@ -158,19 +158,35 @@ export function Library({ filters, setFilters }) {
   </div>`;
 }
 
-function AnnotateDialog({ onClose }) {
+// which: 'new' (only what has not been annotated), 'stale' (also what was annotated before the notebook changed), 'all'
+export function AnnotateDialog({ onClose, start = null }) {
   const { status, startJob } = useApp();
-  const todo = (status.photos - status.duplicates) - status.annotated + (status.annotations_outdated || 0);
-  const [limit, setLimit] = useState(Math.min(200, Math.max(todo, 1)));
-  const [redo, setRedo] = useState(false);
+  const [plan, setPlan] = useState(null);
+  const [which, setWhich] = useState(start || 'new');
+  const [limit, setLimit] = useState(null);
+  useEffect(() => {
+    api('/annotate/plan').then((p) => { setPlan(p); if (!start && !p.todo && p.stale) setWhich('stale'); })
+      .catch(() => setPlan({ todo: Math.max((status.photos - status.duplicates) - status.annotated + (status.annotations_outdated || 0), 0), stale: 0, all: status.photos - status.duplicates, rules: 0 }));
+  }, []);
+  const count = !plan ? 0 : which === 'all' ? plan.all : which === 'stale' ? plan.todo + plan.stale : plan.todo;
+  const shown = limit ?? Math.min(200, Math.max(count, 1));
   return html`<${Dialog} title="地端模型標註" sub=${`使用 ${status.local.model}，在這台電腦上執行，不花任何 token。`} onClose=${onClose}
     footer=${html`<button class="btn" onClick=${onClose}>取消</button>
-      <button class="btn local" onClick=${() => { startJob('/annotate', { limit: +limit || 0, redo }); onClose(); }}>開始</button>`}>
+      <button class="btn local" disabled=${!plan || !count} onClick=${() => { startJob('/annotate', { limit: +shown || 0, redo: which === 'all', refresh: which === 'stale' }); onClose(); }}>開始</button>`}>
     <p class="muted">地端模型會為每張照片寫一句描述、幾個標籤，並給構圖、光線、意境等分數。依初步分數由高到低處理，所以先跑一部分就能涵蓋最有潛力的照片；中途可以取消，已完成的會保留。</p>
+    ${plan && plan.rules > 0 && html`<p class="note local">${`標註時會帶上它在研習裡寫的評審筆記（目前 ${plan.rules} 條，每張照片只帶適用的那幾條）。`}</p>`}
     ${status.annotations_outdated > 0 && html`<p class="note local">有 ${n0(status.annotations_outdated)} 張是用舊版格式標註的，缺少主體、光線、構圖手法這些新欄位，這次會一併更新。</p>`}
-    <div class="field" style="max-width:260px"><span>這次處理幾張（還有 ${n0(Math.max(todo, 0))} 張待處理）</span>
-      <input type="number" min="1" value=${limit} onInput=${(e) => setLimit(e.target.value)} /></div>
-    <label class="check"><input type="checkbox" checked=${redo} onChange=${(e) => setRedo(e.target.checked)} />已標註過的也重新標註（換了模型時使用）</label>
+    ${!plan ? html`<p class="muted"><span class="spin"></span> 正在看有哪些照片要處理…</p>` : html`<div class="stack gap-s">
+      <label class="opt"><input type="radio" name="which" checked=${which === 'new'} onChange=${() => { setWhich('new'); setLimit(null); }} />
+        <span><b>只標註還沒標註的</b>　<span class="small muted">${n0(plan.todo)} 張</span></span></label>
+      <label class="opt"><input type="radio" name="which" disabled=${!plan.stale} checked=${which === 'stale'} onChange=${() => { setWhich('stale'); setLimit(null); }} />
+        <span><b>也用現在的筆記重新標註</b>　<span class="small muted">${plan.stale ? `${n0(plan.stale)} 張的標註早於目前的筆記：研習之後，適用於這些照片的原則變了。` : '沒有需要更新的：每張照片的標註都是用目前的筆記做的。'}</span></span></label>
+      <label class="opt"><input type="radio" name="which" checked=${which === 'all'} onChange=${() => { setWhich('all'); setLimit(null); }} />
+        <span><b>全部重新標註</b>　<span class="small muted">${n0(plan.all)} 張。換了標註用的模型時使用。</span></span></label>
+    </div>
+    <div class="field" style="max-width:260px"><span>這次處理幾張（共 ${n0(count)} 張）</span>
+      <input type="number" min="1" value=${shown} onInput=${(e) => setLimit(e.target.value)} /></div>
+    ${which !== 'new' && html`<p class="small muted">重新標註會更新描述、標籤、屬性和分數；你自己給的星等、挑選和淘汰不會動。完成後會告訴你分數整體怎麼變了。筆記的版本可以在「大師 → 模型研習」改用，改用之後同樣可以再重新標註一次。</p>`}`}
   <//>`;
 }
 

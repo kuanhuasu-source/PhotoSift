@@ -177,6 +177,14 @@ def test_annotate_regroup_and_export_endpoints(client, tmp_path):
     assert client.post("/api/annotate", json={"limit": 4}).status_code == 200
     assert wait(client)["result"]["annotated"] == 4
     assert client.get("/api/status").json()["annotated"] == 4
+    plan = client.get("/api/annotate/plan").json()
+    assert plan["stale"] == 0 and plan["todo"] == plan["all"] - 4 and plan["rules"] == 0
+    assert client.put("/api/seminar/knowledge", json={"rules": ["主體要清楚"]}).status_code == 200
+    assert client.get("/api/annotate/plan").json()["stale"] == 4  # the notebook changed after these were annotated
+    assert client.post("/api/annotate", json={"limit": 2, "refresh": True}).status_code == 200
+    done = wait(client)["result"]
+    assert done["annotated"] == 2 and done["rescored"]["photos"] == 2 and done["stale_left"] == 2
+    assert client.post("/api/seminar/knowledge/0/restore").status_code == 200  # back to no notebook, as the rest of this test expects
     assert client.get("/api/photos", params={"annotated": 1, "sort": "score"}).json()["total"] == 4
     # literal caption text is searchable even without a semantic match
     assert client.get("/api/photos", params={"q": "測試文字"}).json()["total"] >= 4

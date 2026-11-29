@@ -65,6 +65,7 @@ class AnalyzeIn(BaseModel):
 class AnnotateIn(BaseModel):
     limit: int = 200
     redo: bool = False
+    refresh: bool = False  # also the photos annotated before the notebook said what it says now
 
 
 class ContestIn(BaseModel):
@@ -412,11 +413,16 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         j = jobs.submit("analyze", "分析相片庫", lambda job: pipeline.analyze(ctx, job, body.annotate_limit))
         return j.to_dict()
 
+    @app.get("/api/annotate/plan")
+    def annotate_plan():
+        """How many photos are waiting, and how many were annotated before the notebook said what it says now."""
+        return pipeline.annotation_plan(ctx)
+
     @app.post("/api/annotate")
     def annotate(body: AnnotateIn):
         def run(job):
             job.stage = "地端模型標註"
-            return pipeline.annotate(ctx, job, body.limit, body.redo)
+            return pipeline.annotate(ctx, job, body.limit, body.redo, body.refresh)
 
         return jobs.submit("annotate", "地端模型標註", run).to_dict()
 
