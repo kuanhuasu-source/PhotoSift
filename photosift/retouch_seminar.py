@@ -31,19 +31,7 @@ KIND = "retouch"
 DEFAULT_PHOTOS, MAX_PHOTOS = 6, 8
 EVAL_PX = 768  # what the judges are sent: tone and colour show at this size, and it costs under half of 1024
 DIMS = seminar.DIMS
-# Said to everyone who proposes an edit in a seminar, the on-device model included. Asked only to "edit with
-# restraint", nobody cropped: the first real session had 16 versions and not one crop. What the user wants from
-# a crop is narrow: a passer-by or clutter at an edge or corner taken out, so the photo is cleaner. So that is
-# all this asks about. It does not ask for tighter framing, and a photo with clean edges is to be left alone.
-FRAMING = (
-    "另外請看一下畫面的四個邊和四個角，有沒有多餘的東西可以靠裁切拿掉，讓照片乾淨一點：\n"
-    "- 可以裁掉的：闖進邊緣的路人、被畫面切到一半的人或物、雜物、搶眼的亮點或招牌。也就是和主體無關、又剛好在邊上的東西。\n"
-    "- 裁到那樣東西離開畫面就好，裁得越少越好。不能切到主體，也不要讓主體因此貼著邊。\n"
-    "- 干擾物在畫面中間、靠裁切拿不掉的，就不要裁。不要為了放大主體或改變構圖而裁。\n"
-    "- 邊緣本來就乾淨的照片不需要裁切，維持 0、0、100、100。這很正常，不必為了裁而裁。\n"
-    "- 裁切和曝光、顏色是分開的決定：曝光和顏色都不用動的照片，也可以只裁掉邊上的雜物。\n"
-    "有裁切的話，在 summary 說明裁掉的是什麼。"
-)
+FRAMING = retouch.EDGES  # everyone who proposes an edit in a seminar is asked this, the on-device model included
 
 EDIT_PROPS = {"id": {"type": "integer"}, **retouch.ADJUST_PROPS, "summary": {"type": "string"}}
 PROPOSE_SCHEMA = {

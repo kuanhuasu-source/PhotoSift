@@ -160,7 +160,7 @@ export function Notebook({ o, reload, kind = 'judge' }) {
   const specific = rules.filter((r) => r.when_en);
   const [edit, setEdit] = useState(null); // { id, text } for the rule being reworded; id 0 is a new one
   const [annotating, setAnnotating] = useState(false);
-  const { status, running } = useApp();
+  const { status, running, go } = useApp();
   const save = async (next, msg = '筆記已更新。') => {
     try { await api('/seminar/knowledge' + q, { method: 'PUT', body: { rules: next } }); setEdit(null); reload(); toast(msg); } catch (e) { fail(e); }
   };
@@ -202,6 +202,9 @@ export function Notebook({ o, reload, kind = 'judge' }) {
       ${kind === 'judge' && html`<div class="row wrap gap-s"><button class="btn local sm" disabled=${running || !(status && status.local.ok)} onClick=${() => setAnnotating(true)}>
           <${Icon} name="chip" size=${13} /> 用現在的筆記重新標註相片庫</button>
         <span class="small muted">相片庫裡每張照片的分數和屬性，是標註當時的筆記決定的。筆記改了之後，可以讓地端模型把受影響的照片重新看一遍，不花 token。</span></div>`}
+      ${kind === 'retouch' && html`<div class="row wrap gap-s"><button class="btn local sm" onClick=${() => go('mentor', 'batch')}>
+          <${Icon} name="chip" size=${13} /> 用現在的筆記替相片庫提出後製</button>
+        <span class="small muted">讓地端模型帶著這份筆記，替多張照片提出後製；每一張都列出前後對照，由你決定採不採用。不花 token。</span></div>`}
       ${annotating && html`<${AnnotateDialog} start="stale" onClose=${() => setAnnotating(false)} />`}`}
     ${o.versions.filter((v) => !v.active).length > 0 && !edit && html`<details>
       <summary class="small muted" style="cursor:pointer">其他版本（${o.versions.filter((v) => !v.active).length}）</summary>

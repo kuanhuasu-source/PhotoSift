@@ -32,6 +32,12 @@ function jobSummary(j) {
   if (j.kind === 'exhibit_curate') return `策展完成：「${r.title}」，${r.works} 張作品分成 ${r.chapters} 個章節，另有 ${r.reserves} 張候補` + (r.tokens ? `，用了 ${n0(r.tokens)} tokens。` : '。');
   if (j.kind === 'exhibit_package') return `交件資料夾完成：${r.count} 張作品檔、說明牌簡報和海報${r.zip ? '，已另外打包成 zip' : ''}。原始檔沒有變動。`
     + (r.poster_text === false ? '這台電腦找不到中文字型，所以海報上只有照片、沒有文字。' : '');
+  if (j.kind === 'retouch_batch') {
+    if (!r.looked) return r.failed ? `地端模型沒有回應，${r.failed} 張都沒有提案。` : '沒有等著提案的照片。';
+    return `地端模型看了 ${r.looked} 張：${r.proposed} 張提出後製` + (r.crops ? `（其中 ${r.crops} 張有裁切）` : '')
+      + `，${r.unchanged} 張它認為不需要修` + (r.failed ? `，${r.failed} 張失敗` : '') + '。'
+      + (r.proposed ? '提案在「大師 → 批次後製」等你決定，還沒有套用到任何照片。' : '') + (r.left ? `還有 ${r.left} 張等著。` : '');
+  }
   if (j.kind === 'masters_find') {
     if (r.cancelled) return '已取消。';
     return `找到 ${r.found} 件，放在「待審」：${r.images} 件可以存圖、${r.links} 筆連結。`

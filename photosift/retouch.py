@@ -89,6 +89,21 @@ ADJUST_GUIDE = (
     "不需要裁切就給 0、0、100、100。"
 )
 
+# An extra question about the frame, asked in retouching seminars and, when the user wants it, of a whole batch.
+# Asked only to "edit with restraint", nobody cropped: the first real seminar had 16 versions and not one crop.
+# What the user wants from a crop is narrow: a passer-by or clutter at an edge or corner taken out, so the
+# photo is cleaner. So that is all this asks about. It does not ask for tighter framing, and a photo with
+# clean edges is to be left alone.
+EDGES = (
+    "另外請看一下畫面的四個邊和四個角，有沒有多餘的東西可以靠裁切拿掉，讓照片乾淨一點：\n"
+    "- 可以裁掉的：闖進邊緣的路人、被畫面切到一半的人或物、雜物、搶眼的亮點或招牌。也就是和主體無關、又剛好在邊上的東西。\n"
+    "- 裁到那樣東西離開畫面就好，裁得越少越好。不能切到主體，也不要讓主體因此貼著邊。\n"
+    "- 干擾物在畫面中間、靠裁切拿不掉的，就不要裁。不要為了放大主體或改變構圖而裁。\n"
+    "- 邊緣本來就乾淨的照片不需要裁切，維持 0、0、100、100。這很正常，不必為了裁而裁。\n"
+    "- 裁切和曝光、顏色是分開的決定：曝光和顏色都不用動的照片，也可以只裁掉邊上的雜物。\n"
+    "有裁切的話，在 summary 說明裁掉的是什麼。"
+)
+
 SUGGEST_SYSTEM = (
     "你是資深的修圖師，替攝影師的照片決定後製方向。只能做整體調整、裁切和轉正，"
     "不能移除、添加或改變畫面裡的任何東西。\n"
@@ -358,16 +373,9 @@ def propose_local(ctx: Ctx, vlm, pid: int, base: Image.Image, st: dict, rounds: 
     return d, recipe, history
 
 
-def suggest_local(ctx: Ctx, pid: int, rounds: int = 1, contest_id: int | None = None,
-                  progress: Callable[[str], None] = lambda msg: None) -> dict:  # fmt: skip
-    """The on-device model proposes an edit, then reviews its own before/after. Costs no tokens."""
-    vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
-    base = base_image(ctx, pid)
-    st = photo_stats(ctx, pid, base)
-    brief = contest.get(ctx, contest_id)["brief"] if contest_id else None
-    progress("地端模型正在看照片…")
-    d, recipe, history = propose_local(ctx, vlm, pid, base, st, rounds, brief, progress)
-    out = {
+def as_suggestion(vlm, d: dict, recipe: dict, history: list[dict]) -> dict:
+    """What the on-device model proposed, as it is stored with the photo and shown to the user."""
+    return {
         "source": "local",
         "model": vlm.model,
         "summary": str(d.get("summary", "")).strip()[:200],
@@ -380,6 +388,18 @@ def suggest_local(ctx: Ctx, pid: int, rounds: int = 1, contest_id: int | None = 
         "reviews": history,
         "at": time.time(),
     }
+
+
+def suggest_local(ctx: Ctx, pid: int, rounds: int = 1, contest_id: int | None = None,
+                  progress: Callable[[str], None] = lambda msg: None) -> dict:  # fmt: skip
+    """The on-device model proposes an edit, then reviews its own before/after. Costs no tokens."""
+    vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
+    base = base_image(ctx, pid)
+    st = photo_stats(ctx, pid, base)
+    brief = contest.get(ctx, contest_id)["brief"] if contest_id else None
+    progress("地端模型正在看照片…")
+    d, recipe, history = propose_local(ctx, vlm, pid, base, st, rounds, brief, progress)
+    out = as_suggestion(vlm, d, recipe, history)
     store_suggestion(ctx, pid, "local", out)
     return out
 

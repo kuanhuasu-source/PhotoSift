@@ -5,8 +5,9 @@ import { DayTrack, Meter, Hours, Pair } from './mentorpanel.js';
 import { Seminar } from './seminar.js';
 import { RetouchSeminar } from './retouchseminar.js';
 import { Masters } from './masters.js';
+import { BatchRetouch } from './batchretouch.js';
 
-const TABS = [['habits', '拍攝習慣'], ['outings', '拍攝檢討'], ['plan', '下次拍攝'], ['practice', '練習'], ['seminar', '模型研習'], ['retouch', '後製研習'], ['masters', '大師照片集']];
+const TABS = [['habits', '拍攝習慣'], ['outings', '拍攝檢討'], ['plan', '下次拍攝'], ['practice', '練習'], ['seminar', '模型研習'], ['retouch', '後製研習'], ['batch', '批次後製'], ['masters', '大師照片集']];
 const LIGHT = [['golden', '黃金時刻'], ['blue', '藍調時刻'], ['day', '白天'], ['night', '夜晚']];
 const STATE = {
   better: ['有進步', 'good'], worse: ['比之前差', 'bad'], same: ['和之前差不多', ''], waiting: ['等新照片', ''],
@@ -37,6 +38,7 @@ export function Mentor({ arg }) {
       : tab === 'seminar' ? html`<${Seminar} />`
       : tab === 'retouch' ? html`<${RetouchSeminar} />`
       : tab === 'masters' ? html`<${Masters} />`
+      : tab === 'batch' ? html`<${BatchRetouch} />`
       : html`<${Practice} list=${o.exercises} setList=${(list) => setO({ ...o, exercises: list })} />`}
   </div>`;
 }

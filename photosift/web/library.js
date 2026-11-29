@@ -111,6 +111,8 @@ export function Library({ filters, setFilters }) {
       <button class="btn local" disabled=${running || !(status && status.local.ok)} onClick=${() => setOpen({ annotate: true })}
         title=${status && !status.local.ok ? status.local.error : '用地端模型產生描述、標籤與評分'}>
         <${Icon} name="chip" size=${14} /> 地端模型標註</button>
+      <button class="btn local" onClick=${() => go('mentor', 'batch')} title="地端模型替多張照片提出後製，列出前後對照讓你決定">
+        <${Icon} name="chip" size=${14} /> 地端模型後製</button>
     </div>
 
     <div class="toolbar">

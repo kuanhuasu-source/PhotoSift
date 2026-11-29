@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (cloud, config, contest, editing, exhibition, export, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, retouch,
-               retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
+               retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
 from .db import photo_dict
@@ -230,6 +230,18 @@ class FindIn(BaseModel):
 class StudyIn(BaseModel):
     ids: list[int] | None = None
     n: int = masters.STUDY_DEFAULT
+
+
+class BatchIn(BaseModel):
+    limit: int = retouch_batch.DEFAULT
+    scope: str = "picks"   # picks | all
+    edges: bool = False    # also ask about clutter at the edges, which may bring a crop
+    rounds: int = 1        # how many times the model checks its own result
+
+
+class DecideIn(BaseModel):
+    ids: list[int]
+    action: str            # accept | reject | revert
 
 
 class AdoptIn(BaseModel):
@@ -651,6 +663,8 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         except OSError:
             raise HTTPException(404, "原始檔已不在原本的位置")
         out = editing.render(base, recipe if isinstance(recipe, dict) else {})
+        if 64 <= px < 1024:  # a small one, for lists of before and after
+            out = imaging.resized(out, px)
         return Response(imaging.jpeg_bytes(out, 88), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/edit/{pid}/suggest")
@@ -1365,6 +1379,30 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             return retouch_seminar.adopt(ctx, sid, body.photo_id, body.version)
         except KeyError:
             raise HTTPException(404, "找不到這個版本")
+
+    # ---------------------------------------------------------- batch retouch
+
+    @app.get("/api/retouch-batch")
+    def retouch_batch_state(scope: str = "picks", edges: bool = False):
+        """Proposals waiting for the user, the ones taken, and what a new run would cover."""
+        return {**retouch_batch.listing(ctx), "plan": retouch_batch.plan(ctx, "all" if scope == "all" else "picks", edges),
+                "knowledge": notebook.current(ctx, "retouch")["id"]}  # fmt: skip
+
+    @app.post("/api/retouch-batch/run")
+    def retouch_batch_run(body: BatchIn):
+        def run(job):
+            job.stage = "地端模型批次後製"
+            return retouch_batch.run(ctx, job, max(0, body.limit), "all" if body.scope == "all" else "picks", body.edges, body.rounds)
+
+        return jobs.submit("retouch_batch", "地端模型批次後製", run).to_dict()
+
+    @app.post("/api/retouch-batch/decide")
+    def retouch_batch_decide(body: DecideIn):
+        """Takes proposals, turns them down, or takes back ones that were taken. Only ever at the user's say-so."""
+        try:
+            return retouch_batch.decide(ctx, body.ids, body.action)
+        except ValueError:
+            raise HTTPException(400, "不支援的動作")
 
     # -------------------------------------------------------------- settings
 
