@@ -304,7 +304,8 @@ class FakeProvider:
 
                 raise CloudError("這位評審連不上")
             data = {"edits": [{**{k: (False if v["type"] == "boolean" else 0) for k, v in item.items()}, "id": pid,
-                               "exposure": 0 if self.model == "restraint" else (self.bias or 2), "crop_right": 100, "crop_bottom": 100,
+                               "exposure": 0 if self.model in ("restraint", "cropper") else (self.bias or 2),
+                               "crop_left": 20 if self.model == "cropper" else 0, "crop_right": 100, "crop_bottom": 100,
                                "summary": f"{self.model} 提亮 {pid}"} for pid in ids[: self.cover or None]]}  # fmt: skip
         elif "reviews" in props and "no" in props["reviews"]["items"]["properties"]:  # retouching seminar: blind scores by brightness
             import io

@@ -5,13 +5,44 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from photosift import cloud, notebook, retouch, retouch_seminar, seminar
+from photosift import notebook, retouch, retouch_seminar, seminar
 from photosift.cloud import CloudError
 from photosift.server import create_app
 
 from .conftest import FakeProvider
 from .test_seminar import panel, pick
 from .test_server import analyse, wait
+
+
+def test_framing_is_asked_of_everyone_and_crops_are_counted(analysed, fakes):
+    ctx, _ = analysed
+    vlm, prov = fakes
+    pick(ctx, 4)
+    prov.model = "cropper"  # this teacher leaves the light alone and crops a fifth off the left of every photo
+    asked = []
+    real = vlm.chat_json
+
+    def listen(system, user, images=None, schema=None, **k):
+        asked.append(user)
+        return real(system, user, images, schema, **k)
+
+    vlm.chat_json = listen
+    res = retouch_seminar.run(ctx)
+    s = retouch_seminar.get(ctx, res["id"])
+    mine = [u for u in asked if "決定後製的方向" in u]
+    assert len(mine) == 8 and all(retouch_seminar.FRAMING in u for u in mine)  # the on-device model is asked about framing too, both times
+    assert res["crops"]["teachers"] == 4 and s["summary"]["crops"]["teachers"] == 4 and res["crops"]["local"] == 0
+    one = s["photos"][str(s["photo_ids"][0])]
+    assert one["versions"]["t0"]["recipe"] == {"crop": {"left": 0.2, "top": 0.0, "right": 1.0, "bottom": 1.0}} and "裁切" in one["versions"]["t0"]["words"]
+    assert s["summary"]["crops"]["best"] == sum(1 for p in s["photos"].values() if p["best"] == "t0")
+    advice = prov.calls[-1]["text"]
+    assert "評審的版本裡有 4 個裁切過" in advice and "它在 0 張照片提出裁切" in advice  # the one who writes the advice is told who cropped
+
+    # outside a seminar the everyday suggestion is asked as before
+    pid = s["photo_ids"][0]
+    asked.clear()
+    retouch.suggest_local(ctx, pid, rounds=0)
+    assert len(asked) == 1 and "決定後製的方向" in asked[0] and retouch_seminar.FRAMING not in asked[0]
 
 
 def test_two_edits_are_measured_by_how_far_apart_they_are():
@@ -41,6 +72,9 @@ def test_a_retouching_seminar_judges_every_version_blind(analysed, fakes):
     # the teacher saw the untouched photos, then every version without being told whose it was, then no photos at all
     propose, judge, advice = prov.calls
     assert propose["images"] == k and "量測" in propose["text"] and "exposure" in propose["text"]
+    assert retouch_seminar.FRAMING in propose["text"] and "裁掉了邊緣的路人或雜物" in judge["text"] and "不是每張都要裁" in advice["text"]
+    assert "不必為了裁而裁" in retouch_seminar.FRAMING and "路人" in retouch_seminar.FRAMING  # asked about, never demanded
+    assert s["summary"]["crops"] == {"local": 0, "teachers": 0, "best": 0} and res["crops"]["teachers"] == 0  # nobody cropped, and that is on record
     assert judge["images"] == 3 * k and "順序是隨機的" in judge["text"]
     assert not any(word in judge["text"] for word in ("地端", "原圖", "評審甲", "小模型"))  # nothing gives a version away
     assert advice["images"] == 0 and "它的後製" in advice["text"] and "你的後製" in advice["text"] and "不後製" in advice["text"]

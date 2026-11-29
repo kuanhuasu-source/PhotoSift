@@ -132,6 +132,9 @@ function Session({ sid, index, activeId, reload }) {
         <div class="tile"><span class="l">不後製就是最好的</span><b class="v num">${sm.untouched_best} 張</b><span class="s">修圖要克制：這幾張怎麼修都沒有比原圖好</span></div>
         <div class="tile"><span class="l">地端模型看得出哪個版本最好</span><b class="v num">${sm.judged_alike}／${sm.judged_n}</b>
           <span class="s">它自己評分時選的最佳版本，和評審一樣的張數</span></div>
+        ${sm.crops && html`<div class="tile"><span class="l">有裁切的版本</span><b class="v num">${sm.crops.local + sm.crops.teachers} 個</b>
+          <span class="s">${sm.crops.local + sm.crops.teachers === 0 ? '這一場沒有人裁切：邊緣沒有需要拿掉的東西，或沒有人看出來'
+            : `地端 ${sm.crops.local} 張、評審 ${sm.crops.teachers} 個；${sm.crops.best} 張照片的最高分是裁切過的版本`}</span></div>`}
       </div>
       <p class="small muted">分數是評審不知道哪個版本是誰修的情況下給的整體印象（1～10 分）。差距在半分以內多半是雜訊。</p>
       ${dropped.map((t) => html`<div class="note bad">${t.name} 沒有完成，這場沒有算它：${t.error}</div>`)}

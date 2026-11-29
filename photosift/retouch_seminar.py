@@ -31,6 +31,20 @@ KIND = "retouch"
 DEFAULT_PHOTOS, MAX_PHOTOS = 6, 8
 EVAL_PX = 768  # what the judges are sent: tone and colour show at this size, and it costs under half of 1024
 DIMS = seminar.DIMS
+# Said to everyone who proposes an edit in a seminar, the on-device model included. Asked only to "edit with
+# restraint", nobody cropped: the first real session had 16 versions and not one crop. What the user wants from
+# a crop is narrow: a passer-by or clutter at an edge or corner taken out, so the photo is cleaner. So that is
+# all this asks about. It does not ask for tighter framing, and a photo with clean edges is to be left alone.
+FRAMING = (
+    "另外請看一下畫面的四個邊和四個角，有沒有多餘的東西可以靠裁切拿掉，讓照片乾淨一點：\n"
+    "- 可以裁掉的：闖進邊緣的路人、被畫面切到一半的人或物、雜物、搶眼的亮點或招牌。也就是和主體無關、又剛好在邊上的東西。\n"
+    "- 裁到那樣東西離開畫面就好，裁得越少越好。不能切到主體，也不要讓主體因此貼著邊。\n"
+    "- 干擾物在畫面中間、靠裁切拿不掉的，就不要裁。不要為了放大主體或改變構圖而裁。\n"
+    "- 邊緣本來就乾淨的照片不需要裁切，維持 0、0、100、100。這很正常，不必為了裁而裁。\n"
+    "- 裁切和曝光、顏色是分開的決定：曝光和顏色都不用動的照片，也可以只裁掉邊上的雜物。\n"
+    "有裁切的話，在 summary 說明裁掉的是什麼。"
+)
+
 EDIT_PROPS = {"id": {"type": "integer"}, **retouch.ADJUST_PROPS, "summary": {"type": "string"}}
 PROPOSE_SCHEMA = {
     "type": "object",
@@ -185,7 +199,7 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
         try:
             base = retouch.base_image(ctx, pid)
             st = retouch.photo_stats(ctx, pid, base)
-            d, recipe, _ = retouch.propose_local(ctx, vlm, pid, base, st, rounds=1)
+            d, recipe, _ = retouch.propose_local(ctx, vlm, pid, base, st, rounds=1, note=FRAMING)
         except (local_vlm.LocalModelError, OSError):
             if not rec and pid == ids[-1]:
                 raise local_vlm.LocalModelError("地端模型沒有替任何一張照片提出後製，請確認它正常運作後再試一次。")
@@ -204,7 +218,8 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
     parts: list = [
         f"下面有 {len(ids)} 張照片，請替每一張決定後製的方向，每張分開決定。id 是照片編號。\n"
         "每張照片前面附有程式量測的數據，只是參考：夜景或刻意的暗調不需要照數據修正。\n\n"
-        f"{retouch.ADJUST_GUIDE}\n- summary：一句話說明這張為什麼這樣修；不需要後製就說明原因，並把所有項目給 0、裁切給 0、0、100、100"
+        f"{retouch.ADJUST_GUIDE}\n- summary：一句話說明這張為什麼這樣修；不需要後製就說明原因，並把所有項目給 0、裁切給 0、0、100、100\n\n"
+        f"{FRAMING}"
     ]
     for pid in ids:
         parts += [f"下一張的量測：{retouch._measured(stats[pid])}", f"照片編號 {pid}：", Img(ctx.preview_bytes(pid, px_cloud))]
@@ -258,7 +273,9 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
     parts = [
         f"下面是 {len(ids)} 張照片各自的幾個版本，同一張照片的版本放在一起。有的版本做過後製，有的完全沒有動，順序是隨機的。"
         "請像評審一樣為每一個版本打分數，同一張照片的版本之間要比得出高下：後製讓照片變好就給比較高的分數，"
-        "修過頭、顏色不自然或裁掉了重要的東西就給比較低的分數。\n"
+        "修過頭、顏色不自然就給比較低的分數。\n"
+        "有些版本裁切過：裁掉了邊緣的路人或雜物、畫面因此更乾淨，是進步；"
+        "裁掉了重要的東西、切到主體或讓畫面變得侷促，是退步。\n"
         "- no 是作品編號\n- composition / lighting / color / subject / story / overall：構圖、光線、色彩、主體明確度、意境與故事、整體印象，各 1～10 分\n"
         "- note：這個版本和同一張照片的其他版本相比，好在哪裡或差在哪裡，一句話"
     ]
@@ -319,6 +336,12 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
         "judged_alike": sum(1 for p in ids if rec[p]["local_best"] == rec[p]["best"]),
         "judged_n": sum(1 for p in ids if rec[p]["local_best"]),
     }  # fmt: skip
+    # how much cropping there was, and whether it paid: a session where nobody crops teaches nothing about cropping
+    summary["crops"] = {
+        "local": sum(1 for p in ids if "crop" in rec[p]["versions"]["local"]["recipe"]),
+        "teachers": sum(1 for p in ids for k, v in rec[p]["versions"].items() if k.startswith("t") and "crop" in v["recipe"]),
+        "best": sum(1 for p in ids if "crop" in rec[p]["versions"][rec[p]["best"]]["recipe"]),
+    }
     for t in live:
         tg = gains(f"t{t['i']}")
         t["gain"] = round(statistics.fmean(tg), 2) if tg else None
@@ -347,11 +370,16 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
             "它只能做整體調整（曝光、對比、亮部、暗部、色溫、飽和度、清晰度、暗角、黑白）、裁切和轉正，幅度由程式依量測決定，它決定的是方向。\n\n"
             + "\n\n".join(lines)
             + f"\n\n整體來說，它的後製平均讓分數 {summary['local_gain']:+.1f} 分，{summary['local_better']} 張變好、{summary['local_worse']} 張變差；"
-            f"有 {summary['untouched_best']} 張是不後製最好。\n\n"
+            f"有 {summary['untouched_best']} 張是不後製最好。\n"
+            f"裁切的情況：它在 {summary['crops']['local']} 張照片提出裁切，評審的版本裡有 {summary['crops']['teachers']} 個裁切過；"
+            f"{len(ids)} 張照片裡，分數最高的版本有 {summary['crops']['best']} 個是裁切過的。\n\n"
             "請寫一份給它的後製建議，目的是讓它之後獨自修圖時，修出來的照片更常比原圖好：\n"
             "- summary：它目前的後製水準，一兩句話\n- did_well：它做得好、應該保持的 1～2 件事\n"
-            "- habits：它反覆出現的 2～4 個毛病。pattern 是毛病，evidence 指出是哪幾張照片，correction 是該怎麼改\n"
-            + RULE_ASK]}  # fmt: skip
+            "- habits：它反覆出現的 2～4 個毛病。pattern 是毛病，evidence 指出是哪幾張照片，correction 是該怎麼改。"
+            "邊緣的雜物也看一下：如果有照片是別人把邊上的路人或雜物裁掉而分數比較高、它卻沒裁，或它裁了反而變差，可以列為一個毛病\n"
+            + RULE_ASK
+            + "\n裁切只是用來拿掉邊角多餘的東西，不是每張都要裁。這一場如果有版本靠裁掉邊緣的路人或雜物拿到比原圖高的分數，"
+            "或它裁了反而變差，rules 裡可以有一條關於裁切的：畫面邊緣出現什麼才裁、裁哪一邊、什麼情況不該裁。沒有這樣的例子就不要寫。"]}  # fmt: skip
         a = seminar._ask_all(ctx, [t], "retouch_advice", lambda _t: ask).get(t["i"])
         if a is None:
             continue
@@ -392,7 +420,7 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
         if not step("複習：地端模型帶著新的筆記重新決定後製"):
             break
         try:
-            _, recipe, _ = retouch.propose_local(ctx, vlm, pid, bases[pid], stats[pid], rounds=1)
+            _, recipe, _ = retouch.propose_local(ctx, vlm, pid, bases[pid], stats[pid], rounds=1, note=FRAMING)
         except local_vlm.LocalModelError:
             continue
         p = data["photos"][str(pid)]
@@ -412,7 +440,7 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
     progress(total, total, "完成")
     return {"id": sid, "photos": len(ids), "tokens": tokens, "teachers": len(live), "dropped": len(teachers) - len(live),
             "local_gain": summary["local_gain"], "local_better": summary["local_better"], "local_worse": summary["local_worse"],
-            "rules": len(rules), "added": len(added), "revised": len(revised), "written_by": by,
+            "crops": summary["crops"], "rules": len(rules), "added": len(added), "revised": len(revised), "written_by": by,
             "verdict": (data["retest"] or {}).get("verdict"), "adopted": data["adopted"]}  # fmt: skip
 
 

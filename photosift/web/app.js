@@ -47,7 +47,8 @@ function jobSummary(j) {
   }
   if (j.kind === 'retouch_seminar') {
     if (r.cancelled) return '後製研習已取消，筆記沒有變動。';
-    const g = r.local_gain == null ? '' : `盲評時地端模型的後製平均讓分數 ${r.local_gain > 0 ? '+' : ''}${r.local_gain.toFixed(1)} 分（${r.local_better} 張變好、${r.local_worse} 張變差）。`;
+    const g = (r.local_gain == null ? '' : `盲評時地端模型的後製平均讓分數 ${r.local_gain > 0 ? '+' : ''}${r.local_gain.toFixed(1)} 分（${r.local_better} 張變好、${r.local_worse} 張變差）。`)
+      + (r.crops && r.crops.local + r.crops.teachers ? `有 ${r.crops.local + r.crops.teachers} 個版本裁切過。` : '');
     const note = r.adopted === false ? `它寫了 ${r.added} 條新的後製筆記，但複習時離高分的版本更遠，所以沒有採用。` : `它在後製筆記裡新增了 ${r.added} 條，現在共 ${r.rules} 條。`;
     return `後製研習完成：${r.photos} 張照片、${r.teachers} 位評審。${g}${note}用了 ${n0(r.tokens)} tokens。各個版本可以在研習頁採用。`;
   }

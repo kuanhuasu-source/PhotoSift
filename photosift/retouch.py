@@ -175,7 +175,7 @@ def _measured(st: dict) -> str:
     return "、".join(notes)
 
 
-def _suggest_prompt(st: dict, brief: dict | None) -> str:
+def _suggest_prompt(st: dict, brief: dict | None, note: str = "") -> str:
     tilt = "沒有量到明顯的歪斜"
     if st["tilt_confidence"] >= 0.6 and abs(st["tilt"]) >= 0.4:
         tilt = f"畫面可能歪了 {abs(st['tilt']):.1f} 度"
@@ -188,6 +188,7 @@ def _suggest_prompt(st: dict, brief: dict | None) -> str:
         f"{ADJUST_GUIDE}\n"
         "- summary：一句話說明這張照片的後製方向；不需要後製就直接說\n"
         "- steps：你實際調整的項目（最多 3 項），what 寫做什麼，why 用一句話寫原因；沒有調整就給空陣列"
+        + (f"\n\n{note}" if note else "")
     )
 
 
@@ -326,14 +327,15 @@ def base_image(ctx: Ctx, pid: int, px: int = EDIT_PX) -> Image.Image:
 
 
 def propose_local(ctx: Ctx, vlm, pid: int, base: Image.Image, st: dict, rounds: int = 1, brief: dict | None = None,
-                  progress: Callable[[str], None] = lambda msg: None) -> tuple[dict, dict, list[dict]]:  # fmt: skip
+                  progress: Callable[[str], None] = lambda msg: None, note: str = "") -> tuple[dict, dict, list[dict]]:  # fmt: skip
     """The on-device model's edit for one photo: (what it said, the recipe, its reviews of its own result).
 
     It works with its retouching notebook, the rules it has kept from seminars, chosen for this photo.
+    `note` is anything more it should be told for this occasion.
     """
     px = ctx.settings.local.image_px
     system = SUGGEST_SYSTEM + notebook.guide(ctx, pid, "retouch")
-    d = vlm.chat_json(system, _suggest_prompt(st, brief), [imaging.jpeg_bytes(imaging.resized(base, px))],
+    d = vlm.chat_json(system, _suggest_prompt(st, brief, note), [imaging.jpeg_bytes(imaging.resized(base, px))],
                       SUGGEST_SCHEMA, max_tokens=1200)  # fmt: skip
     recipe = intents_to_recipe(d, st)
     history = []
