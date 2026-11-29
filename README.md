@@ -274,6 +274,28 @@ API key 存在 macOS 的鑰匙圈。也可以用環境變數 `ANTHROPIC_API_KEY`
 
 「設定」最下方有每個模型的呼叫次數與 token 用量。填入你所用模型的單價，會一併顯示估計費用。
 
+### 各家目前的型號（2026 年 11 月整理）
+
+設定頁的模型欄位是下拉選單，列的就是下面這些；按「更新清單」會把供應商當下列出的模型也加進來，也可以選「自己輸入」。
+
+| | 型號 | 定位 |
+|---|---|---|
+| Claude | `claude-opus-5-5` | 建議起點。每百萬 tokens 輸入 4、輸出 20 美元 |
+| | `claude-fable-5-2` | 最強，8／40 美元 |
+| | `claude-sonnet-5-5` | 較省，2／10 美元 |
+| | `claude-haiku-5-5` | 最快最便宜，0.10／0.50 美元 |
+| GPT | `gpt-6.2-sol` | 日常主力，Codex 的預設 |
+| | `gpt-6.2-astra` | 最強 |
+| | `gpt-6.1-terra` | 較省；Codex 的模型目錄說它擅長看圖 |
+| | `gpt-6-luna` | 最快最便宜 |
+| Gemini | `gemini-4-argon` | Gemini 4 的主力（10 月推出） |
+| | `gemini-4-carbon` | 給最難的任務（11 月 10 日） |
+| | `gemini-4-neon` | 介於 Carbon 和 Hydrogen 之間（11 月 18 日） |
+| | `gemini-4-hydrogen` | 日常用，較便宜（11 月 12 日） |
+| | `gemini-3.8-flash` | 較省；`gemini-flash-latest` 目前指向它 |
+
+來源：Claude 是 Anthropic 的文件；GPT 是 Codex CLI 原始碼裡的模型目錄；Gemini 的型號是用 API 即時列出來的，四個 Gemini 4 型號的定位和推出日期則來自第三方報導，彼此有出入，請以 Google 的頁面為準。`gemini-pro-latest` 目前指向的是較舊的 `gemini-3.1-pro-preview`，不是 Gemini 4。命令列工具有自己的名稱：Claude Code 用 `opus`、`fable`、`sonnet`、`haiku`；Antigravity CLI 以 `agy models` 列出的為準。
+
 ### 型號與 effort 的建議（2026 年 11 月整理）
 
 每一家都可以在設定裡指定「思考深度（effort）」，留空就是供應商的預設。各家接受的值：Claude 和 GPT 是 `low`、`medium`、`high`、`xhigh`、`max`；Gemini 是 `low`、`medium`、`high`；Gemini CLI 不能指定。
@@ -306,15 +328,16 @@ GPT 和 Gemini 的價格來自搜尋引擎摘錄的官方定價頁（原頁面�
 
 ### 用訂閱而不是 API key（實驗性）
 
-Claude 和 GPT 可以改走官方的命令列工具，用你已經登入的訂閱帳號，不需要 API key。在「設定」的外部模型選 Claude 或 GPT，把上方的切換鈕從「API key」改成訂閱。研習的評審團也可以逐位指定走 API 還是命令列工具。
+三家都可以改走官方的命令列工具，用你已經登入的訂閱帳號，不需要 API key。在「設定」的外部模型選好供應商，把上方的切換鈕從「API key」改成訂閱。研習的評審團也可以逐位指定走 API 還是命令列工具。
 
 | | 需要先安裝並登入 | 登入方式 | 指定 effort |
 |---|---|---|---|
 | Claude 訂閱 | [Claude Code](https://code.claude.com) | 在終端機執行 `claude`，輸入 `/login` | `--effort` |
 | ChatGPT 訂閱 | [Codex CLI](https://developers.openai.com/codex/cli) | 在終端機執行 `codex login`，選擇用 ChatGPT 帳號登入 | `-c model_reasoning_effort=…`。Codex 自己的預設是 `low` |
+| Google AI Pro／Ultra 訂閱 | [Antigravity CLI](https://antigravity.google/product/antigravity-cli)（`brew install --cask antigravity-cli`） | 在終端機執行 `agy`，用訂閱的 Google 帳號登入一次 | `--effort` |
 | Gemini CLI | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | 見下方說明 | 不能指定 |
 
-運作方式：PhotoSift 在背景執行該工具的非互動模式（`claude -p`、`codex exec` 或 `gemini -p`），把縮小後、已移除拍攝資訊的照片放在暫存資料夾交給它，讀回它輸出的 JSON，然後刪除暫存檔。Claude Code 只被允許使用讀檔工具，Codex 以唯讀沙箱執行，Gemini CLI 以它的唯讀模式（plan）執行。
+運作方式：PhotoSift 在背景執行該工具的非互動模式（`claude -p`、`codex exec`、`agy -p` 或 `gemini -p`），把縮小後、已移除拍攝資訊的照片放在暫存資料夾交給它，讀回它輸出的 JSON，然後刪除暫存檔。Claude Code 只被允許使用讀檔工具，Codex 以唯讀沙箱執行，Gemini CLI 以它的唯讀模式（plan）執行，Antigravity CLI 以預設模式執行（改檔案和執行指令都要有人同意，背景執行時等於一律拒絕）。
 
 設定好之後請按「測試連線」，它會送一張純色的小圖確認整條路是通的。
 
@@ -324,7 +347,8 @@ Claude 和 GPT 可以改走官方的命令列工具，用你已經登入的訂�
 - **用量計入訂閱額度**，而且工具本身的系統提示會多用一些。
 - **Claude 的使用政策**：Anthropic 的文件說明訂閱登入是給訂閱者本人使用，開發產品應該用 API key，同時也說這不妨礙使用者用自己的訂閱登入未修改的 Claude Code。個人在自己電腦上用腳本呼叫官方工具沒有被明文涵蓋，政策若有變動請以官方說明為準。
 - 環境裡如果設了 `ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`，PhotoSift 在執行工具時會把它們拿掉，確保走的是訂閱登入而不是按量計費。
-- **Gemini CLI 不是訂閱的替代品。** 它的說明文件寫明，免費帳號和 Google AI Pro／Ultra 訂閱已經在 2026 年 6 月移到 Antigravity CLI；Gemini CLI 現在只接受 Gemini Code Assist 授權或 API key。所以 PhotoSift 執行它時不會拿掉 `GEMINI_API_KEY`，用的就是那把 key 的額度。它每次呼叫都帶著工具自己的指令（實測一批 8 張照片多花約 17,000 tokens），不能強制輸出格式（PhotoSift 把格式寫進提示再寬鬆解析），也不能指定 effort。單獨使用 Gemini 時請走 API key；這條路的用處是讓評審團多一個聲音。Antigravity CLI 這裡無法安裝測試，所以還沒有支援。
+- **Gemini CLI 不是訂閱的替代品。** 它的說明文件寫明，免費帳號和 Google AI Pro／Ultra 訂閱已經在 2026 年 6 月移到 Antigravity CLI；Gemini CLI 現在只接受 Gemini Code Assist 授權或 API key。所以 PhotoSift 執行它時不會拿掉 `GEMINI_API_KEY`，用的就是那把 key 的額度。它每次呼叫都帶著工具自己的指令（實測一批 8 張照片多花約 17,000 tokens），不能強制輸出格式（PhotoSift 把格式寫進提示再寬鬆解析），也不能指定 effort。有 Google AI 訂閱請用 Antigravity CLI，沒有的話走 API key；Gemini CLI 這條路的用處是讓評審團多一個聲音。
+- **Antigravity CLI 是照著工具自己的說明寫的，沒有實際執行過。** 開發環境不允許執行這個程式，所以我下載了官方的 1.5.19 版（檢查碼和 Homebrew 公布的一致），只讀取它內嵌的參數說明和更新日誌來寫，再用模擬的 `agy` 測流程。確定的部分：`-p` 把整段提示當成一個參數、`--output-format json` 的輸出欄位、`--mode default`、`--model`、`--effort`、錯誤時的結束代碼和 `AGY_ERROR` 訊息，以及系統暫存資料夾可以免確認讀取。**沒把握的部分是模型會不會真的去打開照片檔**：PhotoSift 是在提示裡寫出每張照片的完整路徑，請它用檢視檔案的工具打開。所以設定好之後一定要先按「測試連線」，它會送一張紅色的小圖，回答不是紅色就會明講「模型沒有看到圖片」。環境裡的 `GEMINI_API_KEY` 會在執行 agy 時拿掉，否則它會改用那把 key 計費而不是訂閱。
 
 ## 地端模型
 
@@ -344,7 +368,7 @@ Claude 和 GPT 可以改走官方的命令列工具，用你已經登入的訂�
 
 已實測：
 
-- 143 個自動化測試（`uv run pytest`），涵蓋匯入、品質判定、分組、事件切分、光線時段、偏好模型、比賽規定過濾、主題召回、總表初選、問答精靈、修圖引擎、後製建議、投稿包（尺寸與大小上限、sRGB 轉換、EXIF 處理、完整包只含通過的作品）、大師模式（太陽時刻表對照實際的日出日落、調整設定後曝光量不變、多個問題只給一組建議、講評只送一張總表、練習的進步判定、小抄不含任何對外連線）、展覽（列印解析度的計算、裁成畫框比例、策展結果的修正、候補替換、簡報檔的內容與版面不超出頁面）、模型研習（資訊交換的順序符合設計、某位評審失敗時其餘照常、筆記的長度上限與版本、複習變差的筆記不採用、各家的 effort 參數確實送出）、API，以及「原始檔不被更動」「金鑰不外洩」「上傳的複本不含拍攝資訊」「寫作品說明時不上傳照片」等保證。
+- 144 個自動化測試（`uv run pytest`），涵蓋匯入、品質判定、分組、事件切分、光線時段、偏好模型、比賽規定過濾、主題召回、總表初選、問答精靈、修圖引擎、後製建議、投稿包（尺寸與大小上限、sRGB 轉換、EXIF 處理、完整包只含通過的作品）、大師模式（太陽時刻表對照實際的日出日落、調整設定後曝光量不變、多個問題只給一組建議、講評只送一張總表、練習的進步判定、小抄不含任何對外連線）、展覽（列印解析度的計算、裁成畫框比例、策展結果的修正、候補替換、簡報檔的內容與版面不超出頁面）、模型研習（資訊交換的順序符合設計、某位評審失敗時其餘照常、筆記的長度上限與版本、複習變差的筆記不採用、各家的 effort 參數確實送出）、API，以及「原始檔不被更動」「金鑰不外洩」「上傳的複本不含拍攝資訊」「寫作品說明時不上傳照片」等保證。
 - 用真的 SigLIP 2 模型跑過影像分析與中文搜尋。
 - 用 Gemini 跑過完整的比賽流程（評分標準、校準、總表初選、決選與後製建議）和修圖複查。
 - 問答精靈從貼上簡章到建立比賽，用真模型在介面上完整操作過。
@@ -367,6 +391,7 @@ Claude 和 GPT 可以改走官方的命令列工具，用你已經登入的訂�
 - **Apple GPU（MPS）加速**、**HEIC 與 RAW 檔**的實際讀取與修圖。
 - **iPhone 照片的色彩**。iPhone 照片使用 Display P3 色域，程式會把色彩描述檔一路帶到預覽和匯出檔，但手邊沒有真正的 P3 照片可以驗證顏色是否完全一致。
 - **Claude 與 GPT**。開發環境沒有這兩家的金鑰，程式是依官方文件寫的，沒有對真實 API 呼叫過。
+- **Antigravity CLI（Google AI 訂閱）完全沒有對真實工具執行過**，見上面「用訂閱而不是 API key」的說明。第一次使用請先按「測試連線」，不通的話把錯誤訊息給我。
 - **訂閱（命令列工具）這條路**。參數是對照實際安裝的 Claude Code 2.1 和 Codex CLI 0.172 的說明寫的，但開發環境沒有可用的訂閱登入，所以只用模擬的工具測過流程。特別是「Claude Code 用讀檔工具看照片」這一步，請先用「測試連線」確認。Gemini CLI 是用 API key 實際跑過的，用 Code Assist 授權登入的情況沒有測過。
 - 清晰度的判定門檻是用網路尺寸的範例照片調的，實際相機檔可能需要在設定裡調整「模糊判定門檻」。
 - **投稿包遇到真正的大檔**。範例照片每張不到 1 MB、長邊 1920 像素，所以「40–50 MB 的原始檔縮成幾 MB」只在自動化測試裡用合成的大圖驗證過；HEIC、RAW 配對檔和 Display P3 照片的轉換也還沒用真實檔案跑過（P3 轉 sRGB 是用自製的廣色域描述檔測的）。

@@ -489,6 +489,6 @@ details.record[open] > summary { margin-bottom: 10px; }
 .saids { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 8px; margin-top: 10px; }
 .said { background: var(--panel-2); border-left: 3px solid var(--accent); border-radius: 0 6px 6px 0; padding: 8px 12px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; line-height: 1.5; }
 .said.local { border-left-color: var(--local); }
-.panel-row { display: grid; grid-template-columns: 64px 120px 150px minmax(180px, 1fr) 150px auto auto; gap: 8px; align-items: center; }
+.panel-row { display: grid; grid-template-columns: 64px 110px 150px minmax(260px, 1fr) 150px auto auto; gap: 8px; align-items: center; }
 .panel-row select, .panel-row input { width: 100%; }
 @media (max-width: 900px) { .panel-row { grid-template-columns: 1fr 1fr; } }

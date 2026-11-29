@@ -125,14 +125,20 @@ function LocalCard({ s, local, upd, reload }) {
   </div>`;
 }
 
+// The command-line tools, by the key their settings are kept under: a provider's own tool, or "agy".
 const CLI = {
-  claude: { tool: 'Claude Code', cmd: 'claude', plan: 'Claude 訂閱', models: 'opus、sonnet、fable',
+  claude: { tool: 'Claude Code', cmd: 'claude', plan: 'Claude 訂閱',
     login: '在終端機執行 claude，輸入 /login 用訂閱帳號登入' },
-  openai: { tool: 'Codex CLI', cmd: 'codex', plan: 'ChatGPT 訂閱', models: '',
+  openai: { tool: 'Codex CLI', cmd: 'codex', plan: 'ChatGPT 訂閱',
     login: '在終端機執行 codex login，選擇用 ChatGPT 帳號登入' },
-  gemini: { tool: 'Gemini CLI', cmd: 'gemini', plan: 'Gemini CLI', models: 'gemini-3.8-flash',
+  gemini: { tool: 'Gemini CLI', cmd: 'gemini', plan: 'Gemini CLI',
     login: '在終端機執行 gemini 完成登入，或設定 GEMINI_API_KEY 環境變數' },
+  agy: { tool: 'Antigravity CLI', cmd: 'agy', plan: 'Google AI 訂閱',
+    login: '在終端機執行 agy，用訂閱 Google AI Pro 或 Ultra 的那個 Google 帳號登入一次',
+    install: '可以用 brew install --cask antigravity-cli 安裝' },
 };
+const toolKey = (provider, access) => (access === 'agy' ? 'agy' : provider);
+const accessLabel = (provider, access) => (access === 'api' ? 'API key' : `${CLI[toolKey(provider, access)].plan}`);
 const EFFORT_ZH = { low: 'low（最省）', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max（最貴）' };
 
 function EffortSelect({ levels, value, onChange }) {
@@ -141,20 +147,47 @@ function EffortSelect({ levels, value, onChange }) {
     <option value="">供應商的預設</option>${levels.map((l) => html`<option value=${l}>${EFFORT_ZH[l] || l}</option>`)}</select>`;
 }
 
+// A model chosen from the candidates, or typed in. `live` are names the vendor listed just now.
+function ModelPicker({ options, live, value, onChange, allowDefault }) {
+  const all = [...(options || []), ...(live || []).filter((m) => !(options || []).some((o) => o.id === m)).map((m) => ({ id: m, note: '' }))];
+  const [typing, setTyping] = useState(false);
+  const known = value ? all.some((o) => o.id === value) : true;
+  const custom = typing || !known;
+  const pick = (v) => { if (v === '__custom') setTyping(true); else { setTyping(false); onChange(v); } };
+  return html`<div class="row gap-s" style="align-items:stretch">
+    <select style="flex:1;min-width:0" value=${custom ? '__custom' : value || ''} onChange=${(e) => pick(e.target.value)}>
+      ${allowDefault ? html`<option value="">工具的預設</option>` : !value ? html`<option value="">請選擇模型</option>` : ''}
+      ${all.map((o) => html`<option value=${o.id}>${o.id}${o.note ? `　${o.note}` : ''}</option>`)}
+      <option value="__custom">自己輸入…</option></select>
+    ${custom && html`<input type="text" class="mono" style="flex:1;min-width:0" value=${value || ''} placeholder="模型名稱"
+      onChange=${(e) => onChange(e.target.value.trim())} />`}
+  </div>`;
+}
+
+function testToast(r, who) {
+  const head = `${who || ''}連線成功：${r.model}，花了 ${r.seconds} 秒、${n0(r.tokens)} tokens。`;
+  if (r.image_ok === false) toast(`${head}但它沒有看出測試圖是紅色的（回答是「${r.answer.colour}」），代表它沒有真的看到圖片，這條路目前不能用來評照片。`, 'err');
+  else toast(`${head}它看到了那張紅色的測試圖。`);
+}
+
 function CloudCard({ s, keys, providers, data, upd, reload }) {
   const { refresh } = useApp();
   const [key, setKey] = useState('');
-  const [models, setModels] = useState({});
+  const [live, setLive] = useState({});
   const [busy, setBusy] = useState('');
   const [cli, setCli] = useState(null);
   const p = s.provider;
-  const access = (s.access || {})[p] || 'api';
-  const viaCli = access === 'cli' && !!CLI[p];
+  const ways = data.access[p] || ['api'];
+  const access = ways.includes((s.access || {})[p]) ? s.access[p] : 'api';
+  const viaCli = access !== 'api';
+  const tool = toolKey(p, access);
+  const T = CLI[tool];
+  const way = `${p}/${access}`;
   const src = keys[p];
   const srcText = { env: '來自環境變數', keychain: '存在系統鑰匙圈', file: '存在本機設定檔' };
 
-  const checkCli = () => { setCli(null); api('/cli/' + p).then(setCli).catch(() => setCli({ found: null, detail: '無法檢查。' })); };
-  useEffect(() => { if (viaCli) checkCli(); }, [p, viaCli, (s.cli_paths || {})[p]]);
+  const checkCli = () => { setCli(null); api('/cli/' + tool).then(setCli).catch(() => setCli({ found: null, detail: '無法檢查。' })); };
+  useEffect(() => { if (viaCli) checkCli(); }, [tool, viaCli, (s.cli_paths || {})[tool]]);
 
   const saveKey = async (value) => {
     try {
@@ -164,83 +197,79 @@ function CloudCard({ s, keys, providers, data, upd, reload }) {
   };
   const list = async () => {
     setBusy('list');
-    try { const d = await api('/models/cloud/' + p); setModels({ ...models, [p]: d.models }); toast(`找到 ${d.models.length} 個可用模型。`); } catch (e) { fail(e); }
+    try {
+      const d = await api(`/models/cloud/${p}?access=${access}`);
+      setLive({ ...live, [way]: d.models });
+      toast(d.models.length ? `${providers[p]} 現在列出 ${d.models.length} 個模型，已加進選單。` : '這條路沒有辦法列出模型，選單裡是整理好的備選，也可以自己輸入。');
+    } catch (e) { fail(e); }
     setBusy('');
   };
   const test = async () => {
     setBusy('test');
-    try {
-      const r = await api('/cloud/test', { method: 'POST' });
-      toast(`連線成功：${r.model} 看到一張「${r.answer.colour}」的測試圖，花了 ${r.seconds} 秒、${n0(r.tokens)} tokens。`);
-    } catch (e) { fail(e); }
+    try { testToast(await api('/cloud/test', { method: 'POST' })); } catch (e) { fail(e); }
     setBusy('');
   };
-  const setModel = (v) => upd('cloud', { models: { ...s.models, [p]: v } });
-  const levels = data.efforts[`${p}/${viaCli ? 'cli' : 'api'}`] || [];
+  const model = viaCli ? (s.cli_models || {})[tool] || '' : s.models[p] || '';
+  const setModel = (v) => (viaCli ? upd('cloud', { cli_models: { ...s.cli_models, [tool]: v } }) : upd('cloud', { models: { ...s.models, [p]: v } })).then(reload);
   const sug = data.suggested[p] || {};
+  const modelField = html`<div class="field" style="width:420px"><span>${providers[p]} 模型${viaCli ? `（${T.tool}）` : ''}</span>
+    <${ModelPicker} options=${data.models[way]} live=${live[way]} value=${model} onChange=${setModel} allowDefault=${viaCli} /></div>
+    <button class="btn" style="margin-top:23px" disabled=${!!busy} title="向供應商查詢現在可用的模型，加進選單" onClick=${list}>
+      ${busy === 'list' ? html`<span class="spin"></span>` : ''} 更新清單</button>`;
   const effortField = html`<div class="field" style="width:170px"><span>思考深度（effort）</span>
-    <${EffortSelect} levels=${levels} value=${(s.efforts || {})[p]} onChange=${(v) => upd('cloud', { efforts: { ...s.efforts, [p]: v } }).then(reload)} /></div>`;
+    <${EffortSelect} levels=${data.efforts[way] || []} value=${(s.efforts || {})[p]} onChange=${(v) => upd('cloud', { efforts: { ...s.efforts, [p]: v } }).then(reload)} /></div>`;
   const sizeField = html`<div class="field" style="width:180px"><span>上傳的圖片長邊（px）</span>
     <select value=${s.image_px} onChange=${(e) => upd('cloud', { image_px: +e.target.value })}>
       <option value="768">768（最省）</option><option value="1024">1024（建議）</option><option value="1568">1568（最細緻）</option></select></div>`;
+  const about = {
+    'gemini/cli': html`<p class="small muted">${'PhotoSift 會在背景執行 Gemini CLI，把縮小後的照片放在暫存資料夾交給它，完成後刪除。'
+      + '要留意三件事：Google 在 2026 年 6 月把免費帳號和 Google AI Pro／Ultra 訂閱移到 Antigravity CLI，Gemini CLI 現在只接受 Gemini Code Assist 授權或 API key；'
+      + '它每次呼叫都會帶上工具自己的大量指令，同樣的照片比直接用 API 多花一兩萬 tokens；它也不能指定 effort 或強制輸出格式。'
+      + '有 Google AI 訂閱請選左邊的「Google AI 訂閱」，沒有的話走 API key。'}</p>`,
+    'gemini/agy': html`<p class="small muted">${'PhotoSift 會在背景執行你已經登入的 Antigravity CLI（agy 的非互動模式），把縮小後的照片放在暫存資料夾，請它用檢視檔案的工具打開，完成後刪除。'
+      + '用量計入 Google AI Pro／Ultra 的訂閱額度；環境裡如果有 GEMINI_API_KEY 會先拿掉，否則 agy 會改扣那把 key 的錢。'
+      + '它被限制在預設模式：改檔案和執行指令都需要有人同意，背景執行時等於一律拒絕。'}
+      <b>${'這條路是對照工具內建的參數說明寫的，還沒有用真的訂閱帳號跑過。'}</b>${'請先按下面的「測試連線」：它會送一張紅色的小圖，確認模型真的看得到照片。'}</p>`,
+  }[way] || html`<p class="small muted">PhotoSift 會在背景執行你已經登入的 ${T ? T.tool : ''}，把縮小後的照片放在暫存資料夾交給它，完成後刪除。不需要 API key，用量計入你的訂閱額度。這條路比 API 慢，每批照片大約要一到兩分鐘。
+      ${p === 'claude' ? 'Anthropic 的文件說明訂閱登入是給訂閱者本人使用，開發產品應該用 API key；個人在自己電腦上這樣使用沒有被明文涵蓋，政策若有變動請以官方說明為準。' : ''}
+      ${p === 'openai' ? 'Codex 自己預設的 effort 是 low，評照片建議選 medium。' : ''}</p>`;
 
   return html`<div class="card stack">
-    <div><h2>外部模型 <span class="chip cloud">${viaCli ? (p === 'gemini' ? '透過命令列工具' : '使用訂閱，計入訂閱用量') : '需要 API key，會花 token'}</span></h2>
+    <div><h2>外部模型 <span class="chip cloud">${!viaCli ? '需要 API key，會花 token' : way === 'gemini/cli' ? '透過命令列工具' : '使用訂閱，計入訂閱用量'}</span></h2>
       <div class="sub">只在需要判斷力的地方使用：比賽的評分標準、校準和決選，修圖複查，大師講評，展覽策展，以及模型研習。每次送出照片之前都會先讓你看過。</div></div>
     <div class="row wrap gap-s">${Object.entries(providers).map(([k, label]) => html`
-      <span class="chip pick ${p === k ? 'on' : ''}" onClick=${() => upd('cloud', { provider: k })}>${label}${keys[k] || (s.access || {})[k] === 'cli' ? ' ✓' : ''}</span>`)}</div>
+      <span class="chip pick ${p === k ? 'on' : ''}" onClick=${() => upd('cloud', { provider: k })}>${label}${keys[k] || ((s.access || {})[k] || 'api') !== 'api' ? ' ✓' : ''}</span>`)}</div>
 
-    ${CLI[p] && html`<div class="seg" style="max-width:520px">
-      <button class=${!viaCli ? 'on' : ''} onClick=${() => upd('cloud', { access: { ...s.access, [p]: 'api' } })}>API key</button>
-      <button class=${viaCli ? 'on' : ''} onClick=${() => upd('cloud', { access: { ...s.access, [p]: 'cli' } })}>${CLI[p].plan}（實驗性）</button>
-    </div>`}
+    ${ways.length > 1 && html`<div class="seg" style="max-width:${ways.length > 2 ? 640 : 520}px">${ways.map((a) => html`
+      <button class=${access === a ? 'on' : ''} onClick=${() => upd('cloud', { access: { ...s.access, [p]: a } })}>${accessLabel(p, a)}${a === 'api' ? '' : '（實驗性）'}</button>`)}</div>`}
 
     ${viaCli ? html`
       <div class="note ${cli && cli.found && cli.logged_in !== false ? 'local' : 'bad'}">
-        ${!cli ? html`<span class="spin"></span> 檢查 ${CLI[p].cmd} 指令…`
-          : !cli.found ? html`找不到 <code>${CLI[p].cmd}</code> 指令。請先安裝 ${CLI[p].tool}，然後${CLI[p].login}。裝在不常見的位置時，可以在下方填入完整路徑。`
-          : cli.logged_in === false ? html`找到了 <span class="mono">${cli.found}</span>，但還沒登入。請${CLI[p].login}。`
+        ${!cli ? html`<span class="spin"></span> 檢查 ${T.cmd} 指令…`
+          : !cli.found ? html`找不到 <code>${T.cmd}</code> 指令。請先安裝 ${T.tool}${T.install ? `（${T.install}）` : ''}，然後${T.login}。裝在不常見的位置時，可以在下方填入完整路徑。`
+          : cli.logged_in === false ? html`找到了 <span class="mono">${cli.found}</span>，但還沒登入。請${T.login}。`
           : html`找到 <span class="mono">${cli.found}</span>　${cli.detail}`}
         　<a onClick=${checkCli}>重新檢查</a></div>
+      <div class="row wrap top">${modelField}${effortField}${sizeField}</div>
       <div class="row wrap top">
-        <div class="field" style="width:260px"><span>模型（留空使用工具的預設）</span>
-          <input type="text" class="mono" value=${(s.cli_models || {})[p] || ''} placeholder=${CLI[p].models ? `例如 ${CLI[p].models}` : '留空即可'}
-            onChange=${(e) => upd('cloud', { cli_models: { ...s.cli_models, [p]: e.target.value.trim() } })} /></div>
-        ${effortField}
-        ${sizeField}
-        <div class="field" style="width:300px"><span>${CLI[p].cmd} 的完整路徑（找不到時才需要填）</span>
-          <input type="text" class="mono" value=${(s.cli_paths || {})[p] || ''} placeholder="自動尋找"
-            onChange=${(e) => upd('cloud', { cli_paths: { ...s.cli_paths, [p]: e.target.value.trim() } }).then(refresh)} /></div>
-      </div>
-      ${p === 'gemini'
-        ? html`<p class="small muted">PhotoSift 會在背景執行 Gemini CLI，把縮小後的照片放在暫存資料夾交給它，完成後刪除。
-            要留意三件事：Google 在 2026 年 6 月把免費帳號和 Google AI Pro／Ultra 訂閱移到 Antigravity CLI，Gemini CLI 現在只接受 Gemini Code Assist 授權或 API key；
-            它每次呼叫都會帶上工具自己的大量指令，同樣的照片比直接用 API 多花一兩萬 tokens；它也不能指定 effort 或強制輸出格式。
-            所以單獨使用時，Gemini 建議走 API key；這條路主要是讓它在研習的評審團裡多一個不同的聲音。</p>`
-        : html`<p class="small muted">PhotoSift 會在背景執行你已經登入的 ${CLI[p].tool}，把縮小後的照片放在暫存資料夾交給它，完成後刪除。不需要 API key，用量計入你的訂閱額度。這條路比 API 慢，每批照片大約要一到兩分鐘。
-            ${p === 'claude' ? 'Anthropic 的文件說明訂閱登入是給訂閱者本人使用，開發產品應該用 API key；個人在自己電腦上這樣使用沒有被明文涵蓋，政策若有變動請以官方說明為準。' : ''}</p>`}
+        <div class="field" style="width:420px"><span>${T.cmd} 的完整路徑（找不到時才需要填）</span>
+          <input type="text" class="mono" value=${(s.cli_paths || {})[tool] || ''} placeholder="自動尋找"
+            onChange=${(e) => upd('cloud', { cli_paths: { ...s.cli_paths, [tool]: e.target.value.trim() } }).then(refresh)} /></div></div>
+      ${about}
     ` : html`
-      <div class="row wrap top">
-        <div class="field" style="width:300px"><span>${providers[p]} 模型</span>
-          <input type="text" class="mono" list="cloud-models" value=${s.models[p] || ''} placeholder="按右邊的按鈕列出可用模型"
-            onChange=${(e) => setModel(e.target.value.trim())} />
-          <datalist id="cloud-models">${(models[p] || []).map((m) => html`<option value=${m} />`)}</datalist></div>
-        <button class="btn" style="margin-top:23px" disabled=${!!busy} onClick=${list}>${busy === 'list' ? html`<span class="spin"></span>` : ''} 列出可用模型</button>
-        ${effortField}
-        ${sizeField}
-      </div>
+      <div class="row wrap top">${modelField}${effortField}${sizeField}</div>
       <div class="row wrap top">
         <div class="field" style="width:420px"><span>${providers[p]} API key　${src ? html`<span class="chip local">已設定，${srcText[src]}</span>` : html`<span class="chip bad">尚未設定</span>`}</span>
           <input type="password" autocomplete="off" value=${key} onInput=${(e) => setKey(e.target.value)} placeholder=${src ? '輸入新的 key 可以取代目前的' : '貼上 API key'} /></div>
         <button class="btn primary" style="margin-top:23px" disabled=${!key.trim()} onClick=${() => saveKey(key)}>儲存</button>
         ${src && src !== 'env' && html`<button class="btn danger" style="margin-top:23px" onClick=${() => saveKey('')}>移除</button>`}
       </div>
-      <p class="small muted">API key 會存進系統鑰匙圈（系統沒有鑰匙圈時，存成只有你能讀取的本機檔案），不會寫進程式的資料夾。${p === 'claude' ? '已經用 ant auth login 登入的話，可以不用填。' : ''}${p === 'openai' && !s.models.openai ? 'GPT 的模型名稱更新得很快，請先儲存 key 再按「列出可用模型」挑選。' : ''}</p>
+      <p class="small muted">API key 會存進系統鑰匙圈（系統沒有鑰匙圈時，存成只有你能讀取的本機檔案），不會寫進程式的資料夾。${p === 'claude' ? '已經用 ant auth login 登入的話，可以不用填。' : ''}</p>
     `}
-    ${sug.model && html`<p class="small muted">評價照片的建議起點（${data.suggested.as_of} 整理）：<code>${sug.model}</code>，effort ${sug.effort}；照片量大、想省 token 時用 <code>${sug.saver}</code>。
-      型號更新得很快，實際哪個適合你的照片，把它們放進下面的評審團比一場就知道。</p>`}
+    ${sug.model && html`<p class="small muted">模型選單是 ${data.suggested.as_of} 整理的備選，按「更新清單」可以把供應商現在列出的也加進來。評價照片的建議起點是 <code>${sug.model}</code>、effort ${sug.effort}；照片量大、想省 token 時用 <code>${sug.saver}</code>。
+      實際哪個適合你的照片，把它們放進下面的評審團比一場就知道。</p>`}
     <div class="row"><button class="btn" disabled=${!!busy} onClick=${test}>${busy === 'test' ? html`<span class="spin"></span>` : html`<${Icon} name="cloud" size=${14} />`} 測試連線</button>
-      <span class="small muted">送出一張純色的小測試圖，確認${viaCli ? '命令列工具' : '金鑰和模型'}可以正常使用。${busy === 'test' && viaCli ? '命令列工具啟動比較慢，請稍候。' : ''}</span></div>
+      <span class="small muted">送出一張紅色的小測試圖，確認${viaCli ? '命令列工具' : '金鑰和模型'}可以正常使用，而且模型真的看得到圖片。${busy === 'test' && viaCli ? '命令列工具啟動比較慢，請稍候。' : ''}</span></div>
   </div>`;
 }
 
@@ -250,20 +279,21 @@ function PanelCard({ s, data, upd, reload }) {
   const panel = s.panel || [];
   const [busy, setBusy] = useState(-1);
   const set = (next) => upd('cloud', { panel: next }).then(reload);
-  const fresh = (prov) => { const g = data.suggested[prov] || {}; return { provider: prov, access: 'api', model: g.model || '', effort: g.effort || '' }; };
+  const fresh = (prov, access = 'api') => {
+    const g = data.suggested[prov] || {};
+    const levels = data.efforts[`${prov}/${access}`] || [];
+    // the suggested model is an API name; a command-line tool starts from its own default
+    return { provider: prov, access, model: access === 'api' ? g.model || '' : '', effort: levels.includes(g.effort) ? g.effort : '' };
+  };
   const patch = (i, change) => set(panel.map((t, k) => (k === i ? { ...t, ...change } : t)));
   const add = () => {
     if (!panel.length) { const { name, ...cur } = data.panel[0]; return set([cur]); } // start from the provider in use
     const used = new Set(panel.map((t) => t.provider));
     set([...panel, fresh(Object.keys(data.providers).find((k) => !used.has(k)) || s.provider)]);
   };
-  const levels = (t) => data.efforts[`${t.provider}/${t.access}`] || [];
   const test = async (i) => {
     setBusy(i);
-    try {
-      const r = await api('/cloud/test', { method: 'POST', body: { spec: panel[i] } });
-      toast(`評審${LETTERS[i]} 連線成功：${r.model} 花了 ${r.seconds} 秒、${n0(r.tokens)} tokens。`);
-    } catch (e) { fail(e); }
+    try { testToast(await api('/cloud/test', { method: 'POST', body: { spec: panel[i] } }), `評審${LETTERS[i]} `); } catch (e) { fail(e); }
     setBusy(-1);
   };
   return html`<div class="card stack">
@@ -275,12 +305,11 @@ function PanelCard({ s, data, upd, reload }) {
           <b>評審${LETTERS[i]}</b>
           <select value=${t.provider} onChange=${(e) => patch(i, fresh(e.target.value))}>
             ${Object.entries(data.providers).map(([k, label]) => html`<option value=${k}>${label}</option>`)}</select>
-          <select value=${t.access} disabled=${!data.cli_capable.includes(t.provider)}
-            onChange=${(e) => patch(i, e.target.value === 'cli' ? { access: 'cli', model: '', effort: '' } : fresh(t.provider))}>
-            <option value="api">API key</option><option value="cli">${(CLI[t.provider] || {}).tool || '命令列工具'}</option></select>
-          <input type="text" class="mono" value=${t.model || ''} placeholder=${t.access === 'cli' ? '工具的預設模型' : (data.suggested[t.provider] || {}).model || '模型名稱'}
-            onChange=${(e) => patch(i, { model: e.target.value.trim() })} />
-          <${EffortSelect} levels=${levels(t)} value=${t.effort} onChange=${(v) => patch(i, { effort: v })} />
+          <select value=${t.access} onChange=${(e) => patch(i, fresh(t.provider, e.target.value))}>
+            ${(data.access[t.provider] || ['api']).map((a) => html`<option value=${a}>${a === 'api' ? 'API key' : CLI[toolKey(t.provider, a)].tool}</option>`)}</select>
+          <${ModelPicker} options=${data.models[`${t.provider}/${t.access}`]} value=${t.model || ''} allowDefault=${t.access !== 'api'}
+            onChange=${(v) => patch(i, { model: v })} />
+          <${EffortSelect} levels=${data.efforts[`${t.provider}/${t.access}`] || []} value=${t.effort} onChange=${(v) => patch(i, { effort: v })} />
           <button class="btn sm" disabled=${busy >= 0} onClick=${() => test(i)}>${busy === i ? html`<span class="spin"></span>` : '測試'}</button>
           <button class="btn ghost sm danger" title="移除" onClick=${() => set(panel.filter((_, k) => k !== i))}><${Icon} name="trash" size=${14} /></button>
         </div>`)}</div>`}

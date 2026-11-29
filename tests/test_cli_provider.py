@@ -125,6 +125,43 @@ print(json.dumps({"session_id": "s", "response": "not json at all" if mode == "g
     ensure_ascii=False, indent=2))
 '''
 
+FAKE_AGY = FAKER + r'''
+argv = sys.argv[1:]
+mode = os.environ.get("FAKE_MODE", "ok")
+if argv == ["--version"]:
+    print("1.5.19"); sys.exit(0)
+if argv[:1] == ["models"]:
+    assert argv[1:] == ["--output-format", "json"]
+    print(json.dumps([{"slug": "gemini-4-argon", "display_name": "Gemini 4 Argon"}, {"slug": "gemini-3.8-flash"}])); sys.exit(0)
+assert argv[0] == "-p" and sys.stdin.read() == ""  # the whole prompt is one argument; nothing is piped in
+prompt = argv[1]
+paths = re.findall(r"檔案 (\S+\.jpg)", prompt)
+assert all(os.path.isabs(f) and open(f, "rb").read(2) == b"\xff\xd8" for f in paths)  # full paths to real files
+record(tool="agy", argv=["-p", "<prompt>"] + argv[2:], prompt=prompt, files=[os.path.basename(f) for f in paths],
+       cwd=os.getcwd(), api_key_visible="GEMINI_API_KEY" in os.environ or "GOOGLE_API_KEY" in os.environ)
+if mode == "loggedout":
+    sys.stderr.write("error: Sign in once with the Antigravity CLI on this machine (agy), or configure GEMINI_API_KEY "
+                     "or Application Default Credentials, then try again.\n"); sys.exit(1)
+if mode == "error":
+    sys.stderr.write("[agy] retrying\n" + 'AGY_ERROR: {"status": "RESOURCE_EXHAUSTED", "code": 429, "retryable": true, '
+                     '"message": "quota exceeded for this model"}\n')
+    print(json.dumps({"conversation_id": "c1", "status": "ERROR", "response": "partial", "num_turns": 1, "usage": {}})); sys.exit(3)
+schema = json.loads(prompt[prompt.index("JSON Schema：") + len("JSON Schema："):])
+ids = [int(x) for x in re.findall(r"照片編號 (\d+)", prompt)]
+data = fake(schema, ids)
+out = {"conversation_id": "c1", "status": "SUCCESS", "duration_seconds": 12.5, "num_turns": 1,
+       "usage": {"input_tokens": 2100, "output_tokens": 240, "cache_read_tokens": 400, "total_tokens": 3100}}
+if mode == "structured":
+    out["structured_output"] = data; out["response"] = "done"
+elif mode == "denied":
+    out["response"] = "我沒辦法打開這些檔案。"; out["denied_actions"] = [{"tool": "view_file", "path": "photo_3.jpg"}]
+elif mode == "cutoff":
+    out["response"] = json.dumps(data)[:12]; out["finished_reason"] = "print_timeout"
+else:
+    out["response"] = "```json\n" + json.dumps(data, ensure_ascii=False) + "\n```"
+print(json.dumps(out, ensure_ascii=False))
+'''
+
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 SCHEMA = {
     "type": "object",
@@ -139,7 +176,7 @@ def tools(tmp_path, monkeypatch):
     """Stand-in `claude`, `codex` and `gemini` programs, plus a log of how they were called."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX), ("gemini", FAKE_GEMINI)):
+    for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX), ("gemini", FAKE_GEMINI), ("agy", FAKE_AGY)):
         f = bin_dir / name
         f.write_text(f"#!{sys.executable}\n# -*- coding: utf-8 -*-\n{body}", "utf-8")
         f.chmod(f.stat().st_mode | stat.S_IXUSR)
@@ -148,7 +185,7 @@ def tools(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
 
     class Tools:
-        claude, codex, gemini = str(bin_dir / "claude"), str(bin_dir / "codex"), str(bin_dir / "gemini")
+        claude, codex, gemini, agy = (str(bin_dir / n) for n in ("claude", "codex", "gemini", "agy"))
 
         @staticmethod
         def calls():
@@ -249,6 +286,44 @@ def test_gemini_cli_names_photos_in_the_prompt(tools, monkeypatch):
         cli_mod.GeminiCLIProvider(path="/nonexistent/gemini").generate(system="s", parts=["x"], schema=SCHEMA)
 
 
+def test_antigravity_cli_refers_to_photos_by_path(tools, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "a-key-that-would-bypass-the-subscription")
+    p = cli_mod.AntigravityCLIProvider(model="gemini-4-argon", path=tools.agy, effort="high")
+    res = p.generate(system="你是評審", parts=["說明", "照片編號 12：", Img(JPEG), "照片編號 7：", Img(JPEG), "請評分"], schema=SCHEMA)
+    assert res.data == {"caption": "測試", "score": 6} and res.images == 2
+    # cached input counts as input; thinking is in the total but not in the output figure, so it is added there
+    assert (res.input_tokens, res.output_tokens) == (2500, 600) and res.model == "gemini-4-argon（訂閱）"
+    call = tools.calls()[0]
+    a = call["argv"]
+    assert a[:2] == ["-p", "<prompt>"] and a[a.index("--output-format") + 1] == "json"
+    assert a[a.index("--mode") + 1] == "default" and "--disable-slash-commands" in a  # asks before edits: refused when nobody is there
+    assert a[a.index("--print-timeout") + 1] == "14m" and a[a.index("--model") + 1] == "gemini-4-argon" and a[a.index("--effort") + 1] == "high"
+    assert "--dangerously-skip-permissions" not in a and "--json-schema" not in a
+    assert call["files"] == ["photo_12.jpg", "photo_7.jpg"] and call["prompt"].startswith("你是評審") and "檢視檔案" in call["prompt"]
+    assert call["api_key_visible"] is False  # with a key it would bill the key instead of the Google AI subscription
+    assert not Path(call["cwd"]).exists()
+
+    plain = cli_mod.AntigravityCLIProvider(path=tools.agy)
+    assert plain.generate(system="s", parts=["只有文字"], schema=SCHEMA).model == "agy 預設模型（訂閱）"
+    a = tools.calls()[-1]["argv"]
+    assert "--model" not in a and "--effort" not in a and "檢視檔案" not in tools.calls()[-1]["prompt"]
+    monkeypatch.setenv("FAKE_MODE", "structured")  # a build that returns the object itself is read too
+    assert plain.generate(system="s", parts=["x"], schema=SCHEMA).data["score"] == 6
+    for mode, message in (("loggedout", "Sign in once.*用訂閱 Google AI Pro"), ("error", "quota exceeded for this model"),
+                          ("denied", "沒有被允許.*view_file"), ("cutoff", "沒有答完.*print_timeout")):  # fmt: skip
+        monkeypatch.setenv("FAKE_MODE", mode)
+        with pytest.raises(CloudError, match=message):
+            plain.generate(system="s", parts=["照片編號 3：", Img(JPEG)], schema=SCHEMA)
+    n = len(tools.calls())
+    with pytest.raises(CloudError, match="太長"):  # one argument has a size limit, so this is caught before the tool runs
+        plain.generate(system="s", parts=["長" * 50_000], schema=SCHEMA)
+    assert len(tools.calls()) == n
+    with pytest.raises(CloudError, match="找不到 agy"):
+        cli_mod.AntigravityCLIProvider(path="/nonexistent/agy").generate(system="s", parts=["x"], schema=SCHEMA)
+    assert plain.list_models() == ["gemini-4-argon", "gemini-3.8-flash"]
+    assert cli_mod._model_names("Available models:\n- gemini-4-argon\tGemini 4 Argon\n* gemini-3.8-flash\n") == ["gemini-4-argon", "gemini-3.8-flash"]
+
+
 def test_effort_is_passed_to_the_tools(tools):
     cli_mod.ClaudeCLIProvider(path=tools.claude, effort="xhigh").generate(system="s", parts=["x"], schema=SCHEMA)
     a = tools.calls()[-1]["argv"]
@@ -272,6 +347,8 @@ def test_login_status(tools, monkeypatch):
     assert missing["found"] is None and "claude" in missing["detail"]
     g = cli_mod.cli_status("gemini", tools.gemini)  # it cannot report its login, so that is left unknown
     assert g["found"] == tools.gemini and g["logged_in"] is None and "0.71.1" in g["detail"]
+    y = cli_mod.cli_status("agy", tools.agy)
+    assert y["found"] == tools.agy and y["logged_in"] is None and "1.5.19" in y["detail"] and "Google AI Pro" in y["hint"]
 
 
 def test_provider_choice_follows_settings(tools):
@@ -286,6 +363,18 @@ def test_provider_choice_follows_settings(tools):
     assert type(cloud.get_provider(s, "gemini")).__name__ == "GeminiCLIProvider"
     # a seminar's panel names each teacher in full, whatever the provider in use is set to
     assert type(cloud.build(s, {"provider": "claude", "access": "api", "model": "claude-sonnet-5-5"})).__name__ == "ClaudeProvider"
+    # Gemini has a second tool, for Google AI subscriptions, with its own path and model
+    s.cloud.access["gemini"] = "agy"
+    s.cloud.cli_models.update(gemini="gemini-3.8-flash", agy="gemini-4-argon")
+    s.cloud.cli_paths["agy"] = tools.agy
+    agy = cloud.get_provider(s, "gemini")
+    assert type(agy).__name__ == "AntigravityCLIProvider" and (agy.model, agy.path) == ("gemini-4-argon", tools.agy)
+    assert cloud.via_cli(s, "gemini") and cloud.ready(s, cloud.spec_of(s, {"provider": "gemini"}))
+    assert cloud.spec_of(s, {"provider": "gemini", "access": "agy", "effort": "xhigh"})["effort"] == "xhigh"
+    assert cloud.spec_of(s, {"provider": "openai", "access": "agy"})["access"] == "api"  # only Gemini has it
+    s.cloud.access["claude"] = "agy"  # nonsense in a settings file falls back to the API
+    assert type(cloud.get_provider(s, "claude")).__name__ == "ClaudeProvider"
+    assert cloud.describe(cloud.spec_of(s, {"provider": "gemini"})) == "Gemini・gemini-4-argon・Antigravity"
     s.cloud.access["openai"] = "cli"
     assert type(cloud.get_provider(s, "openai")).__name__ == "CodexCLIProvider"
 
@@ -294,13 +383,19 @@ def test_connection_test_can_name_a_panel_member(ctx, tools):
     """Settings can try one teacher of a seminar's panel without making it the provider in use."""
     ctx.settings.cloud.provider = "claude"
     ctx.settings.cloud.access["claude"] = "cli"
-    ctx.settings.cloud.cli_paths.update(claude=tools.claude, gemini=tools.gemini)
+    ctx.settings.cloud.cli_paths.update(claude=tools.claude, gemini=tools.gemini, agy=tools.agy)
     with TestClient(create_app(ctx)) as client:
         t = client.post("/api/cloud/test", json={"spec": {"provider": "gemini", "access": "cli", "model": "gemini-3.8-flash"}}).json()
         assert t["ok"] and t["model"] == "gemini-3.8-flash（命令列）" and t["tokens"] == 24900 + 510
+        assert t["image_ok"] is False  # the stand-in never names the colour: the reply says the picture was not seen
         assert client.post("/api/cloud/test").json()["model"].endswith("（訂閱）")  # no spec: the provider in use
-    assert [c["tool"] for c in tools.calls()] == ["gemini", "claude"]
-    assert [r["provider"] for r in ctx.db.all("SELECT provider FROM cloud_calls ORDER BY id")] == ["gemini", "claude"]
+        y = client.post("/api/cloud/test", json={"spec": {"provider": "gemini", "access": "agy", "model": ""}}).json()
+        assert y["ok"] and y["model"] == "agy 預設模型（訂閱）"
+        assert client.get("/api/cli/agy").json()["found"] == tools.agy
+        st = client.get("/api/settings").json()
+        assert st["access"]["gemini"] == ["api", "agy", "cli"] and st["efforts"]["gemini/agy"][-1] == "max"
+    assert [c["tool"] for c in tools.calls()] == ["gemini", "claude", "agy"]
+    assert [r["provider"] for r in ctx.db.all("SELECT provider FROM cloud_calls ORDER BY id")] == ["gemini", "claude", "gemini"]
 
 
 def test_contest_runs_through_the_subscription_tool(ctx, library, tools, monkeypatch):

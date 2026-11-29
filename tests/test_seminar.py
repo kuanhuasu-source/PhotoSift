@@ -302,7 +302,13 @@ def test_specs_fill_in_from_settings():
     assert len(specs) == cloud.MAX_PANEL and specs[0]["effort"] == "low" and specs[1]["model"] == "m0"
     assert set(cloud.SUGGESTED) == {"as_of", *cloud.PROVIDERS}
     for (name, access), levels in cloud.EFFORTS.items():
-        assert name in cloud.PROVIDERS and access in ("api", "cli") and (not levels or cloud.SUGGESTED[name]["effort"] in levels or access == "cli")
+        assert access in cloud.ACCESS[name] and (not levels or cloud.SUGGESTED[name]["effort"] in levels)
+    # every way of reaching a provider has effort levels (maybe none) and a list of models to offer
+    ways = {(name, access) for name, accesses in cloud.ACCESS.items() for access in accesses}
+    assert set(cloud.EFFORTS) == ways == set(cloud.MODELS) and all(len(v) >= 3 for v in cloud.MODELS.values())
+    for name in cloud.PROVIDERS:  # the suggestions are among the candidates offered for the API
+        offered = [m for m, _ in cloud.MODELS[(name, "api")]]
+        assert cloud.SUGGESTED[name]["model"] == offered[0] and cloud.SUGGESTED[name]["saver"] in offered
 
 
 def test_effort_reaches_each_vendor(monkeypatch):
@@ -385,6 +391,8 @@ def test_seminar_over_http(client):
 
     st = client.get("/api/settings").json()
     assert st["efforts"]["claude/api"][-1] == "max" and st["efforts"]["gemini/cli"] == [] and st["suggested"]["as_of"]
+    assert st["models"]["claude/api"][0] == {"id": "claude-opus-5-5", "note": "建議：判斷力和價格的平衡"} and "gemini/agy" in st["models"]
+    assert client.get("/api/models/cloud/gemini", params={"access": "agy"}).json() == {"models": ["fake-cloud"]}  # asked of the provider itself
     assert st["panel"][0]["name"] and st["cli_capable"] == ["claude", "openai", "gemini"]
     body = st["settings"]
     body["cloud"]["panel"] = [{"provider": "gemini", "access": "api", "model": "gemini-4-argon", "effort": "medium"},

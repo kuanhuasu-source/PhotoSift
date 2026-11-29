@@ -58,10 +58,11 @@ class CloudSettings(BaseModel):
     )
     openai_base_url: str = "https://api.openai.com/v1"
     # How each provider is reached: "api" (an API key) or "cli" (the vendor's command-line tool,
-    # signed in with a subscription or a Google account). Experimental.
+    # signed in with a subscription). Gemini also has "agy", Antigravity CLI, for Google AI subscriptions. Experimental.
     access: dict[str, str] = Field(default_factory=lambda: {"claude": "api", "openai": "api", "gemini": "api"})
-    cli_models: dict[str, str] = Field(default_factory=lambda: {"claude": "", "openai": "", "gemini": ""})  # empty: the tool's default
-    cli_paths: dict[str, str] = Field(default_factory=lambda: {"claude": "", "openai": "", "gemini": ""})  # empty: find it automatically
+    # Per tool: the three providers' main tools under the provider's name, and "agy".
+    cli_models: dict[str, str] = Field(default_factory=lambda: {"claude": "", "openai": "", "gemini": "", "agy": ""})  # empty: the tool's default
+    cli_paths: dict[str, str] = Field(default_factory=lambda: {"claude": "", "openai": "", "gemini": "", "agy": ""})  # empty: find it automatically
     # How hard each provider is asked to think. Empty leaves the vendor's default. Values differ per vendor.
     efforts: dict[str, str] = Field(default_factory=lambda: {"claude": "", "openai": "", "gemini": ""})
     # The teachers in a seminar: [{provider, access, model, effort}]. Empty means just the provider chosen above.

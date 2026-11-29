@@ -299,7 +299,7 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             "job": jobs.snapshot(),
             "local": local_status(),
             "cloud": {"provider": prov, "label": cloud.LABELS[prov], "via": "cli" if cli else "api",
-                      "model": (ctx.settings.cloud.cli_models if cli else ctx.settings.cloud.models).get(prov, ""),
+                      "model": cloud.spec_of(ctx.settings, {"provider": prov})["model"],
                       "has_key": _has_key(prov)},
             "native_dialog": app.state.window is not None,
             "home": str(ctx.home),
@@ -770,7 +770,7 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             raise HTTPException(404)
         prov = ctx.settings.cloud.provider
         cli = cloud.via_cli(ctx.settings, prov)
-        model = (ctx.settings.cloud.cli_models if cli else ctx.settings.cloud.models).get(prov, "")
+        model = cloud.spec_of(ctx.settings, {"provider": prov})["model"]
         return {**out, "image_px": ctx.settings.cloud.image_px, "via": "cli" if cli else "api",
                 "provider": cloud.LABELS[prov], "model": model or ("工具的預設模型" if cli else "")}  # fmt: skip
 
@@ -1240,6 +1240,8 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             "efforts": {f"{p}/{a}": v for (p, a), v in cloud.EFFORTS.items()},
             "suggested": cloud.SUGGESTED,
             "cli_capable": list(cloud.CLI_CAPABLE),
+            "access": {p: list(v) for p, v in cloud.ACCESS.items()},
+            "models": {f"{p}/{a}": [{"id": m, "note": note} for m, note in v] for (p, a), v in cloud.MODELS.items()},
             "panel": [{**sp, "name": cloud.describe(sp)} for sp in cloud.panel_specs(ctx.settings)],
             "max_panel": cloud.MAX_PANEL,
         }
@@ -1268,18 +1270,19 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         return local_status(force=True)
 
     @app.get("/api/models/cloud/{provider}")
-    def models_cloud(provider: str):
+    def models_cloud(provider: str, access: str | None = None):
+        """What the vendor itself lists right now, for the way of reaching it in use or the one named."""
         if provider not in cloud.PROVIDERS:
             raise HTTPException(404)
-        return {"models": cloud.get_provider(ctx.settings, provider).list_models()}
+        return {"models": cloud.build(ctx.settings, {"provider": provider, **({"access": access} if access else {})}).list_models()}
 
     @app.get("/api/cli/{provider}")
     def cli_info(provider: str):
         """Is the vendor's command-line tool installed and signed in?"""
-        if provider not in cloud.CLI_CAPABLE:
-            raise HTTPException(404)
-        from .cloud.cli import cli_status
+        from .cloud.cli import PROGRAM, cli_status
 
+        if provider not in PROGRAM:  # a provider's own tool, or "agy"
+            raise HTTPException(404)
         return cli_status(provider, ctx.settings.cloud.cli_paths.get(provider, ""))
 
     @app.post("/api/cloud/test")
@@ -1301,8 +1304,11 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             schema=schema, max_tokens=2000,
         )  # fmt: skip
         contest.log_call(ctx, res, prov.name, "test", None)
+        colour = str(res.data.get("colour", "")).lower()
         return {"ok": True, "answer": res.data, "model": res.model, "seconds": round(res.seconds, 1),
-                "tokens": res.input_tokens + res.output_tokens}  # fmt: skip
+                "tokens": res.input_tokens + res.output_tokens,
+                # a route that answers but never opened the picture is no use for judging photos
+                "image_ok": "紅" in colour or "red" in colour}  # fmt: skip
 
     @app.get("/api/usage")
     def usage():
