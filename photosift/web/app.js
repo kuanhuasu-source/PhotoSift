@@ -27,6 +27,12 @@ function jobSummary(j) {
   if (j.kind === 'exhibit_curate') return `策展完成：「${r.title}」，${r.works} 張作品分成 ${r.chapters} 個章節，另有 ${r.reserves} 張候補` + (r.tokens ? `，用了 ${n0(r.tokens)} tokens。` : '。');
   if (j.kind === 'exhibit_package') return `交件資料夾完成：${r.count} 張作品檔、說明牌簡報和海報${r.zip ? '，已另外打包成 zip' : ''}。原始檔沒有變動。`
     + (r.poster_text === false ? '這台電腦找不到中文字型，所以海報上只有照片、沒有文字。' : '');
+  if (j.kind === 'retouch_seminar') {
+    if (r.cancelled) return '後製研習已取消，筆記沒有變動。';
+    const g = r.local_gain == null ? '' : `盲評時地端模型的後製平均讓分數 ${r.local_gain > 0 ? '+' : ''}${r.local_gain.toFixed(1)} 分（${r.local_better} 張變好、${r.local_worse} 張變差）。`;
+    const note = r.adopted === false ? `它寫了 ${r.added} 條新的後製筆記，但複習時離高分的版本更遠，所以沒有採用。` : `它在後製筆記裡新增了 ${r.added} 條，現在共 ${r.rules} 條。`;
+    return `後製研習完成：${r.photos} 張照片、${r.teachers} 位評審。${g}${note}用了 ${n0(r.tokens)} tokens。各個版本可以在研習頁採用。`;
+  }
   if (j.kind === 'seminar') {
     if (r.cancelled) return '研習已取消，筆記沒有變動。';
     const head = `研習完成：${r.photos} 張照片、${r.teachers} 位評審` + (r.dropped ? `（另有 ${r.dropped} 位沒有完成）` : '');

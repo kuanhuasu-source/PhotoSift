@@ -148,6 +148,55 @@ def _numbered(rules: list[dict]) -> str:
     return "\n".join(f"{i + 1}. （{r['when'] or '所有照片'}）{r['text']}" for i, r in enumerate(rules))
 
 
+def tidy_advice(a: dict) -> dict:
+    """A teacher's advice as it is stored and shown."""
+    return {
+        "summary": str(a.get("summary", "")).strip()[:400],
+        "did_well": [str(x).strip()[:200] for x in (a.get("did_well") or [])[:3] if str(x).strip()],
+        "habits": [{k: str(h.get(k, "")).strip()[:300] for k in ("pattern", "evidence", "correction")} for h in (a.get("habits") or [])[:4]
+                   if isinstance(h, dict) and str(h.get("pattern", "")).strip()],
+        "rules": _offered(a.get("rules")),
+        "copying": str(a.get("copying", "")).strip()[:200],
+    }  # fmt: skip
+
+
+def reflect(vlm, craft: str, advice: dict, old: list[dict], notes: str = "評審筆記",
+            no_numbers: str = "不要提到分數，不寫給高分、扣分或幾分") -> tuple[str, list[dict], list[dict], str]:  # fmt: skip
+    """The on-device model reads a teacher's advice and decides what to write in its notebook.
+
+    Returns (what it says it learned, rules to add, rewordings of its own rules, who wrote them). It takes on
+    the teacher's rules in its own words; each keeps the teacher's word on which photos it is for. If it
+    writes nothing usable the advice is kept as given, so the teacher's work is not lost.
+    """
+    offered = advice["rules"]
+    said = (f"整體：{advice['summary']}\n" + "".join(f"做得好：{x}\n" for x in advice["did_well"])
+            + "".join(f"毛病：{h['pattern']}（{h['evidence']}）→ {h['correction']}\n" for h in advice["habits"])
+            + "建議的原則（括號裡是適用的照片）：\n" + _numbered(offered))  # fmt: skip
+    user = (
+        f"資深{craft}看完你這次的表現後，給了下面的建議：\n{said}\n\n"
+        f"你目前的{notes}（之後會一直累積，這次不需要重寫）：\n" + (_numbered(old) if old else "（還沒有）")
+        + "\n\n請讀完建議、想一想，然後決定要在筆記裡加上什麼：\n"
+        "- reflection：這次你學到最重要的一件事，用你自己的話，一兩句\n"
+        "- adopt：建議的原則裡，你要記進筆記的那幾條。no 是建議原則的編號，rule 是你用自己的話重寫的一句話，60 個字以內。"
+        f"保留它的條件（什麼情況才算）；{no_numbers}\n"
+        "- revise：你目前的筆記裡，和這次建議互相矛盾、需要改寫的那幾條。no 是筆記的編號，rule 是改寫後的一句話。"
+        "沒有就給空陣列；沒有列出的筆記會原封不動保留"
+    )
+    reflection, add, revise = "", [], []
+    try:
+        d = vlm.chat_json(f"你是正在進修的{craft}。只輸出 JSON，用繁體中文。", user, None, REFLECT_SCHEMA, max_tokens=1400)
+        reflection = str(d.get("reflection", "")).strip()[:600]
+        for x in (d.get("adopt") or [])[:MAX_ADD]:
+            if isinstance(x, dict) and isinstance(x.get("no"), int) and 1 <= x["no"] <= len(offered) and str(x.get("rule", "")).strip():
+                add.append({**offered[x["no"] - 1], "text": x["rule"]})  # its wording, the teacher's word on which photos it is for
+        revise = [x for x in (d.get("revise") or []) if isinstance(x, dict)][:MAX_REVISE]
+    except local_vlm.LocalModelError:
+        pass
+    if not add:
+        return reflection, offered, [], "teacher"
+    return reflection, add, revise, "local"
+
+
 def _clean(d: dict, second: bool = False) -> dict:
     out = {"scores": {k: local_vlm.clamp_score(d.get(k)) for k, _ in DIMS},
            **{k: str(d.get(k, "")).strip()[:300] for k in ("strengths", "weaknesses", "improve")}}  # fmt: skip
@@ -492,14 +541,7 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
         a = _ask_all(ctx, [t], "seminar_advice", lambda _t: ask).get(t["i"])
         if a is None:
             continue  # this one could not write it: the next teacher in the panel is asked
-        advice = {
-            "summary": str(a.get("summary", "")).strip()[:400],
-            "did_well": [str(x).strip()[:200] for x in (a.get("did_well") or [])[:3] if str(x).strip()],
-            "habits": [{k: str(h.get(k, "")).strip()[:300] for k in ("pattern", "evidence", "correction")} for h in (a.get("habits") or [])[:4]
-                       if isinstance(h, dict) and str(h.get("pattern", "")).strip()],
-            "rules": _offered(a.get("rules")),
-            "copying": str(a.get("copying", "")).strip()[:200],
-        }  # fmt: skip
+        advice = tidy_advice(a)
         if advice["rules"] or advice["habits"]:
             lead = t
             break
@@ -512,31 +554,7 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
     if not step("地端模型讀建議並把學到的寫進筆記"):
         return {"cancelled": True}
     old, offered = before["rules"], advice["rules"]
-    said = (f"整體：{advice['summary']}\n" + "".join(f"做得好：{x}\n" for x in advice["did_well"])
-            + "".join(f"毛病：{h['pattern']}（{h['evidence']}）→ {h['correction']}\n" for h in advice["habits"])
-            + "建議的原則（括號裡是適用的照片）：\n" + _numbered(offered))  # fmt: skip
-    user = (
-        f"資深評審看完你這次的評價後，給了下面的建議：\n{said}\n\n"
-        "你目前的評審筆記（之後會一直累積，這次不需要重寫）：\n" + (_numbered(old) if old else "（還沒有）")
-        + "\n\n請讀完建議、想一想，然後決定要在筆記裡加上什麼：\n"
-        "- reflection：這次你學到最重要的一件事，用你自己的話，一兩句\n"
-        "- adopt：評審建議的原則裡，你要記進筆記的那幾條。no 是建議原則的編號，rule 是你用自己的話重寫的一句話，60 個字以內。"
-        "只寫要看什麼、看到什麼算優點或缺點，保留它的條件（什麼情況才算）；不要提到分數，不寫給高分、扣分或幾分\n"
-        "- revise：你目前的筆記裡，和這次建議互相矛盾、需要改寫的那幾條。no 是筆記的編號，rule 是改寫後的一句話。"
-        "沒有就給空陣列；沒有列出的筆記會原封不動保留"
-    )
-    reflection, add, revise, by = "", [], [], "local"
-    try:
-        d = vlm.chat_json("你是正在進修的攝影評審。只輸出 JSON，用繁體中文。", user, None, REFLECT_SCHEMA, max_tokens=1400)
-        reflection = str(d.get("reflection", "")).strip()[:600]
-        for x in (d.get("adopt") or [])[:MAX_ADD]:
-            if isinstance(x, dict) and isinstance(x.get("no"), int) and 1 <= x["no"] <= len(offered) and str(x.get("rule", "")).strip():
-                add.append({**offered[x["no"] - 1], "text": x["rule"]})  # its wording, the teacher's word on which photos it is for
-        revise = [x for x in (d.get("revise") or []) if isinstance(x, dict)][:MAX_REVISE]
-    except local_vlm.LocalModelError:
-        pass
-    if not add:  # it wrote nothing usable: the advice is kept as given rather than lost
-        add, revise, by = offered, [], "teacher"
+    reflection, add, revise, by = reflect(vlm, "評審", advice, old)
 
     keep = ("i", "label", "name", "provider", "access", "model", "effort", "lead", "error", "tokens_in", "tokens_out", "seconds", "calls",
             "served", "mean", "spread", "lo", "hi", "moved", "peers", "local")  # fmt: skip

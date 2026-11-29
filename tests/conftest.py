@@ -132,10 +132,11 @@ class FakeVLM:
         if "adopt" in props:  # seminar: which of the teacher's rules it writes into its notebook, in its own words
             import re
 
-            offered = re.findall(r"^(\d+)\. （", user.split("建議的原則")[1].split("你目前的評審筆記")[0], flags=re.M)
+            theirs, mine = re.split(r"你目前的(?:評審|後製)筆記", user.split("建議的原則")[1])
+            offered = re.findall(r"^(\d+)\. （", theirs, flags=re.M)
             self.k = getattr(self, "k", 0) + 1
             return {"reflection": f"測試文字{self.k}", "adopt": [{"no": int(n), "rule": f"我的話{self.k}：第 {n} 條"} for n in offered[:2]] + [{"no": 99, "rule": "不存在的編號"}],
-                    "revise": [{"no": 1, "rule": "改寫過的第一條"}] if "1. （" in user.split("你目前的評審筆記")[1] and getattr(self, "revise", False) else []}  # fmt: skip
+                    "revise": [{"no": 1, "rule": "改寫過的第一條"}] if "1. （" in mine and getattr(self, "revise", False) else []}  # fmt: skip
         if "rules" in props and "no" in str(props["rules"]):  # seminar: putting right the rules it has just added
             import re
 
@@ -277,6 +278,30 @@ class FakeProvider:
                 "exercises": [{"title": "練習穩定持機", "how": "同一個畫面連拍三張", "why": "模糊太多", "metric": "blur_rate"},
                               {"title": "寫拍攝筆記", "how": "每次拍完寫三行", "why": "養成習慣", "metric": "不存在的量測"}],
             }
+        elif "edits" in props:  # retouching seminar: an edit for each photo. This teacher always brightens.
+            item = props["edits"]["items"]["properties"]
+            if self.fail == "always":
+                from photosift.cloud import CloudError
+
+                raise CloudError("這位評審連不上")
+            data = {"edits": [{**{k: (False if v["type"] == "boolean" else 0) for k, v in item.items()}, "id": pid,
+                               "exposure": 0 if self.model == "restraint" else (self.bias or 2), "crop_right": 100, "crop_bottom": 100,
+                               "summary": f"{self.model} 提亮 {pid}"} for pid in ids[: self.cover or None]]}  # fmt: skip
+        elif "reviews" in props and "no" in props["reviews"]["items"]["properties"]:  # retouching seminar: blind scores by brightness
+            import io
+            import re
+
+            import numpy as np
+            from PIL import Image as _Image
+
+            item = props["reviews"]["items"]["properties"]
+            nums = [int(m.group(1)) for p in parts if isinstance(p, str) and (m := re.fullmatch(r"作品 (\d+)：", p.strip()))]
+            assert len(nums) == len(images)
+            data = {"reviews": []}
+            for no, im in zip(nums, images):
+                level = float(np.asarray(_Image.open(io.BytesIO(im.data)).convert("L")).mean())
+                score = int(np.clip(round(level / 255 * 9) + 1 - abs(level - 150) // 60, 1, 10))  # brighter is better, up to a point
+                data["reviews"].append({**{k: score for k in item if k not in ("no", "note")}, "no": no, "note": f"作品 {no} 的評語"})
         elif "reviews" in props:  # seminar: a critique per photo, the second round with a stance
             item = props["reviews"]["items"]["properties"]
             text = "\n".join(p for p in parts if isinstance(p, str))

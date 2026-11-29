@@ -3,7 +3,7 @@
 import { html, useState, useEffect, useCallback, api, fail, toast, useApp, Icon, Dialog, thumb, n0 } from './ui.js';
 import { PhotoViewer } from './library.js';
 
-const when = (ts) => new Date(ts * 1000).toLocaleDateString('zh-TW');
+export const when = (ts) => new Date(ts * 1000).toLocaleDateString('zh-TW');
 const SOURCE = { seminar: '研習後它自己寫的', teacher: '直接採用評審的建議', user: '你手動編輯' };
 const VERDICT = { better: ['更接近評審團', 'good'], worse: ['沒有更接近', 'bad'], same: ['差不多', ''] };
 const rank = (v) => (v == null ? '—' : v.toFixed(2));
@@ -105,12 +105,12 @@ export function Seminar() {
 }
 
 // Choosing the photos by hand. Each one shows whether it has been discussed before.
-function PhotoPicker({ max, start, onClose, onDone }) {
+export function PhotoPicker({ max, start, onClose, onDone, base = '/seminar' }) {
   const [source, setSource] = useState('picks');
   const [list, setList] = useState(null);
   const [sel, setSel] = useState(start || []);
   const [fresh, setFresh] = useState(false);
-  useEffect(() => { setList(null); api('/seminar/choices?source=' + source).then(setList).catch(fail); }, [source]);
+  useEffect(() => { setList(null); api(`${base}/choices?source=${source}`).then(setList).catch(fail); }, [source]);
   const toggle = (pid) => setSel((cur) => (cur.includes(pid) ? cur.filter((v) => v !== pid) : cur.length < max ? [...cur, pid] : cur));
   const shown = (list || []).filter((p) => !fresh || !p.studied || sel.includes(p.photo_id));
   const unseen = (list || []).filter((p) => !p.studied).length;
@@ -137,13 +137,22 @@ function PhotoPicker({ max, start, onClose, onDone }) {
 }
 
 // A rule as the notebook holds it. Records written before rules carried conditions hold plain sentences.
-const asRule = (r) => (typeof r === 'string' ? { text: r, when: '', when_en: '' } : r);
+export const asRule = (r) => (typeof r === 'string' ? { text: r, when: '', when_en: '' } : r);
 
-function RuleText({ r }) {
+export function RuleText({ r }) {
   return html`${r.when_en && r.when ? html`<span class="chip">${r.when}</span> ` : ''}${r.text}`;
 }
 
-function Notebook({ o, reload }) {
+const NOTES = {
+  judge: { title: '地端模型的評審筆記', empty: '還沒有筆記。開一場研習，地端模型就會寫下第一批。', hint: '例如：先找出主體；主體一眼看不出來才算缺點',
+    about: '評審一張照片時，程式會把通用的原則和符合那張照片的特定原則放進地端模型的提示，用在比賽的地端初選、大師模式的單張講評，以及下一場研習的第一輪；大量標註時不會用到，分數才不會前後不一。' },
+  retouch: { title: '地端模型的後製筆記', empty: '還沒有筆記。開一場後製研習，地端模型就會寫下第一批。', hint: '例如：逆光、主體在暗部時先提亮暗部，不要拉整體曝光',
+    about: '地端模型替一張照片決定後製時，程式會把通用的原則和符合那張照片的特定原則放進它的提示：修圖畫面的「請地端模型建議」和下一場後製研習都會用到。' },
+};
+
+export function Notebook({ o, reload, kind = 'judge' }) {
+  const N = NOTES[kind];
+  const q = kind === 'judge' ? '' : `?kind=${kind}`;
   const k = o.knowledge;
   const rules = k.rules.map(asRule);
   const inPrompt = new Set(o.in_prompt);
@@ -151,10 +160,10 @@ function Notebook({ o, reload }) {
   const specific = rules.filter((r) => r.when_en);
   const [edit, setEdit] = useState(null); // { id, text } for the rule being reworded; id 0 is a new one
   const save = async (next, msg = '筆記已更新。') => {
-    try { await api('/seminar/knowledge', { method: 'PUT', body: { rules: next } }); setEdit(null); reload(); toast(msg); } catch (e) { fail(e); }
+    try { await api('/seminar/knowledge' + q, { method: 'PUT', body: { rules: next } }); setEdit(null); reload(); toast(msg); } catch (e) { fail(e); }
   };
   const restore = async (v) => {
-    try { await api(`/seminar/knowledge/${v.id}/restore`, { method: 'POST' }); reload(); toast('已改用這一版。'); } catch (e) { fail(e); }
+    try { await api(`/seminar/knowledge/${v.id}/restore${q}`, { method: 'POST' }); reload(); toast('已改用這一版。'); } catch (e) { fail(e); }
   };
   const commit = () => {
     const text = edit.text.trim();
@@ -174,21 +183,20 @@ function Notebook({ o, reload }) {
             <a onClick=${() => save(rules.filter((x) => x.id !== r.id), '已刪除這一條，之前的版本裡還找得到。')}>刪除</a></span>`}
   </li>`;
   return html`<div class="notebook">
-    <div class="row"><h3 class="grow">地端模型的評審筆記　${rules.length ? `共 ${rules.length} 條` : ''}
+    <div class="row"><h3 class="grow">${N.title}　${rules.length ? `共 ${rules.length} 條` : ''}
       ${k.id ? html`　<span class="faint">${SOURCE[k.source] || ''}　${when(k.created_at)}</span>` : ''}</h3>
       ${!edit && html`<button class="btn sm" onClick=${() => setEdit({ id: 0, text: '' })}>自己加一條</button>`}</div>
-    ${rules.length === 0 && !edit && html`<p class="muted">還沒有筆記。開一場研習，地端模型就會寫下第一批。</p>`}
+    ${rules.length === 0 && !edit && html`<p class="muted">${N.empty}</p>`}
     ${general.length > 0 && html`<div><h4>每張照片都適用（${general.length} 條${general.length > o.general_in_prompt ? `，提示裡放其中 ${o.general_in_prompt} 條` : ''}）</h4>
       <ol class="rules">${general.map(row)}</ol></div>`}
     ${specific.length > 0 && html`<div><h4>特定照片才適用（${specific.length} 條，每張照片挑符合的，最多 ${o.specific_in_prompt} 條）</h4>
       <ol class="rules">${specific.map(row)}</ol></div>`}
-    ${edit && edit.id === 0 && html`<div class="row gap-s"><input type="text" class="grow" maxlength=${o.rule_len} value=${edit.text} placeholder="例如：先找出主體；主體一眼看不出來才扣分"
+    ${edit && edit.id === 0 && html`<div class="row gap-s"><input type="text" class="grow" maxlength=${o.rule_len} value=${edit.text} placeholder=${N.hint}
         onInput=${(e) => setEdit({ ...edit, text: e.target.value })} onKeyDown=${(e) => e.key === 'Enter' && commit()} />
       <button class="btn primary sm" onClick=${commit}>加入</button><button class="btn sm" onClick=${() => setEdit(null)}>取消</button></div>`}
     ${rules.length > 0 && html`
       ${k.reflection && html`<p class="small muted">它最近一次的心得：「${k.reflection}」</p>`}
-      <p class="small faint">${'筆記會一直累積：每場研習只新增幾條、改寫指定的幾條，其餘不動。評審一張照片時，程式會把通用的原則和符合那張照片的特定原則放進地端模型的提示，'
-        + '用在比賽的地端初選、大師模式的單張講評，以及下一場研習的第一輪；大量標註時不會用到，分數才不會前後不一。每場研習後它會帶著新筆記重評一次，變差的那一場不會自動採用。'}</p>`}
+      <p class="small faint">${'筆記會一直累積：每場研習只新增幾條、改寫指定的幾條，其餘不動。' + N.about + '每場研習後它會帶著新筆記再做一次，變差的那一場不會自動採用。'}</p>`}
     ${o.versions.filter((v) => !v.active).length > 0 && !edit && html`<details>
       <summary class="small muted" style="cursor:pointer">其他版本（${o.versions.filter((v) => !v.active).length}）</summary>
       <div class="stack gap-s" style="margin-top:8px">${o.versions.filter((v) => !v.active).map((v) => html`<div class="version">

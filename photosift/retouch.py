@@ -19,7 +19,7 @@ from typing import Callable
 
 from PIL import Image
 
-from . import contest, editing, imaging, local_vlm
+from . import contest, editing, imaging, local_vlm, notebook
 from .cloud import get_provider, Img
 from .context import Ctx
 
@@ -325,16 +325,15 @@ def base_image(ctx: Ctx, pid: int, px: int = EDIT_PX) -> Image.Image:
 # --------------------------------------------------------------- suggestions
 
 
-def suggest_local(ctx: Ctx, pid: int, rounds: int = 1, contest_id: int | None = None,
-                  progress: Callable[[str], None] = lambda msg: None) -> dict:  # fmt: skip
-    """The on-device model proposes an edit, then reviews its own before/after. Costs no tokens."""
-    vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
-    base = base_image(ctx, pid)
-    st = photo_stats(ctx, pid, base)
-    brief = contest.get(ctx, contest_id)["brief"] if contest_id else None
+def propose_local(ctx: Ctx, vlm, pid: int, base: Image.Image, st: dict, rounds: int = 1, brief: dict | None = None,
+                  progress: Callable[[str], None] = lambda msg: None) -> tuple[dict, dict, list[dict]]:  # fmt: skip
+    """The on-device model's edit for one photo: (what it said, the recipe, its reviews of its own result).
+
+    It works with its retouching notebook, the rules it has kept from seminars, chosen for this photo.
+    """
     px = ctx.settings.local.image_px
-    progress("地端模型正在看照片…")
-    d = vlm.chat_json(SUGGEST_SYSTEM, _suggest_prompt(st, brief), [imaging.jpeg_bytes(imaging.resized(base, px))],
+    system = SUGGEST_SYSTEM + notebook.guide(ctx, pid, "retouch")
+    d = vlm.chat_json(system, _suggest_prompt(st, brief), [imaging.jpeg_bytes(imaging.resized(base, px))],
                       SUGGEST_SCHEMA, max_tokens=1200)  # fmt: skip
     recipe = intents_to_recipe(d, st)
     history = []
@@ -354,6 +353,18 @@ def suggest_local(ctx: Ctx, pid: int, rounds: int = 1, contest_id: int | None = 
         recipe = new
         if rv.get("verdict") in ("good", "worse"):
             break
+    return d, recipe, history
+
+
+def suggest_local(ctx: Ctx, pid: int, rounds: int = 1, contest_id: int | None = None,
+                  progress: Callable[[str], None] = lambda msg: None) -> dict:  # fmt: skip
+    """The on-device model proposes an edit, then reviews its own before/after. Costs no tokens."""
+    vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
+    base = base_image(ctx, pid)
+    st = photo_stats(ctx, pid, base)
+    brief = contest.get(ctx, contest_id)["brief"] if contest_id else None
+    progress("地端模型正在看照片…")
+    d, recipe, history = propose_local(ctx, vlm, pid, base, st, rounds, brief, progress)
     out = {
         "source": "local",
         "model": vlm.model,
@@ -369,6 +380,18 @@ def suggest_local(ctx: Ctx, pid: int, rounds: int = 1, contest_id: int | None = 
     }
     store_suggestion(ctx, pid, "local", out)
     return out
+
+
+def distance(a: dict, b: dict) -> float:
+    """How far apart two edits are, 0 for the same edit, about 1 when every slider differs by its whole range."""
+    a, b = capped(a or {}), capped(b or {})
+    parts = [abs(a.get(k, 0) - b.get(k, 0)) / lim for k, lim in LIMITS.items()]
+    parts.append(1.0 if bool(a.get("bw")) != bool(b.get("bw")) else 0.0)
+    parts.append(min(abs(a.get("rotate", 0) - b.get("rotate", 0)) / 6.0, 1.0))
+    whole = {"left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0}
+    ca, cb = a.get("crop") or whole, b.get("crop") or whole
+    parts.append(min(sum(abs(ca[k] - cb[k]) for k in whole) / 2.0, 1.0))
+    return round(sum(parts) / len(parts), 4)
 
 
 def review_cloud(ctx: Ctx, pid: int, recipe: dict) -> dict:

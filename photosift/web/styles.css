@@ -503,3 +503,11 @@ details.record[open] > summary { margin-bottom: 10px; }
 .pickgrid .chip.fresh { color: var(--local); }
 .minis.marked img { width: 132px; cursor: default; }
 .minis.marked i { bottom: 5px; }
+/* retouching seminar */
+.versions { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.vgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.vgrid figure { margin: 0; background: var(--panel-2); border-radius: 8px; overflow: hidden; outline: 2px solid transparent; }
+.vgrid figure.best { outline-color: var(--accent); }
+.vgrid img { width: 100%; aspect-ratio: 3/2; object-fit: contain; background: #0c0c0b; display: block; }
+.vgrid figcaption { padding: 9px 11px 11px; display: flex; flex-direction: column; gap: 5px; }
+.tiles > .tile { height: auto; min-width: 0; cursor: default; }

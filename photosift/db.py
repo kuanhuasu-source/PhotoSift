@@ -189,6 +189,18 @@ CREATE TABLE IF NOT EXISTS seminars (
     tokens INTEGER NOT NULL DEFAULT 0
 );
 
+-- A retouching seminar: the on-device model and external models each edit the same photos, and the
+-- versions are judged blind against the original.
+CREATE TABLE IF NOT EXISTS retouch_sessions (
+    id INTEGER PRIMARY KEY,
+    created_at REAL NOT NULL,
+    photo_ids TEXT NOT NULL,    -- json
+    data TEXT NOT NULL,         -- json: every version and its scores, the teachers, the advice
+    provider TEXT, model TEXT,  -- the teacher who wrote the advice
+    local_model TEXT,
+    tokens INTEGER NOT NULL DEFAULT 0
+);
+
 -- What the on-device model has learned about judging, one row per version. Only one is active.
 CREATE TABLE IF NOT EXISTS knowledge (
     id INTEGER PRIMARY KEY,

@@ -15,8 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (cloud, config, contest, editing, exhibition, export, grouping, imaging, local_vlm, mentor, pipeline, retouch,
-               seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
+from . import (cloud, config, contest, editing, exhibition, export, grouping, imaging, local_vlm, mentor, notebook, pipeline, retouch,
+               retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
 from .db import photo_dict
@@ -213,6 +213,11 @@ class HandInIn(BaseModel):
 class SeminarIn(BaseModel):
     photo_ids: list[int] | None = None
     n: int = seminar.DEFAULT_PHOTOS
+
+
+class AdoptIn(BaseModel):
+    photo_id: int
+    version: str
 
 
 class RulesIn(BaseModel):
@@ -1233,16 +1238,55 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         except KeyError:
             raise HTTPException(404, "找不到這場研習")
 
+    def _kind(kind: str) -> str:
+        if kind not in notebook.INTRO:
+            raise HTTPException(400, "沒有這種筆記")
+        return kind
+
     @app.put("/api/seminar/knowledge")
-    def seminar_rules(body: RulesIn):
-        """The user edits the notebook by hand. It becomes a new version, like any other change."""
-        return seminar.save_knowledge(ctx, body.rules, "", "user")
+    def seminar_rules(body: RulesIn, kind: str = "judge"):
+        """The user edits a notebook by hand. It becomes a new version, like any other change."""
+        return notebook.save(ctx, body.rules, "", "user", None, _kind(kind))
 
     @app.post("/api/seminar/knowledge/{kid}/restore")
-    def seminar_restore(kid: int):
-        """Puts an earlier version of the notebook back in use. 0 means the time before there was one."""
+    def seminar_restore(kid: int, kind: str = "judge"):
+        """Puts an earlier version of a notebook back in use. 0 means the time before there was one."""
         try:
-            return seminar.restore(ctx, kid or None)
+            return notebook.activate(ctx, kid or None, _kind(kind))
+        except KeyError:
+            raise HTTPException(404, "找不到這個版本")
+
+    # ------------------------------------------------------- retouching seminar
+
+    @app.get("/api/retouch-seminar")
+    def retouch_seminar_overview(n: int = retouch_seminar.DEFAULT_PHOTOS, ids: str = ""):
+        chosen = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+        return {**retouch_seminar.overview(ctx), "outgoing": retouch_seminar.outgoing(ctx, n, chosen or None)}
+
+    @app.get("/api/retouch-seminar/choices")
+    def retouch_seminar_choices(source: str = "picks"):
+        return retouch_seminar.choices(ctx, "all" if source == "all" else "picks")
+
+    @app.post("/api/retouch-seminar/run")
+    def retouch_seminar_run(body: SeminarIn):
+        def run(job):
+            job.stage = "後製研習"
+            return retouch_seminar.run(ctx, body.photo_ids, body.n, job.progress, job.cancelled)
+
+        return jobs.submit("retouch_seminar", "後製研習", run).to_dict()
+
+    @app.get("/api/retouch-seminar/{sid}")
+    def retouch_seminar_get(sid: int):
+        try:
+            return retouch_seminar.get(ctx, sid)
+        except KeyError:
+            raise HTTPException(404, "找不到這場研習")
+
+    @app.post("/api/retouch-seminar/{sid}/adopt")
+    def retouch_seminar_adopt(sid: int, body: AdoptIn):
+        """Makes one of the seminar's versions the photo's edit. Only ever at the user's say-so."""
+        try:
+            return retouch_seminar.adopt(ctx, sid, body.photo_id, body.version)
         except KeyError:
             raise HTTPException(404, "找不到這個版本")
 
