@@ -213,13 +213,20 @@ def _verdict(before: dict, after: dict) -> str:
 # -------------------------------------------------------------------- photos
 
 
-def candidates(ctx: Ctx, n: int = DEFAULT_PHOTOS) -> list[int]:
-    """The user's picks, ones not yet discussed first, one frame per burst."""
-    used = set()
+def studied(ctx: Ctx) -> dict[int, int]:
+    """How many seminars each photo has been discussed in."""
+    seen: dict[int, int] = {}
     for r in ctx.db.all("SELECT photo_ids FROM seminars"):
-        used.update(json.loads(r["photo_ids"]))
+        for pid in json.loads(r["photo_ids"]):
+            seen[pid] = seen.get(pid, 0) + 1
+    return seen
+
+
+def candidates(ctx: Ctx, n: int = DEFAULT_PHOTOS) -> list[int]:
+    """The user's picks, one frame per burst: ones never discussed first, then the ones discussed least."""
+    seen = studied(ctx)
     rows = ctx.db.all("SELECT id, group_id, rating, taken_ts FROM photos WHERE flag='pick' AND error IS NULL")
-    rows.sort(key=lambda r: (r["id"] in used, -(r["rating"] or 0), -(r["taken_ts"] or 0)))
+    rows.sort(key=lambda r: (seen.get(r["id"], 0), -(r["rating"] or 0), -(r["taken_ts"] or 0)))
     out, groups = [], set()
     for r in rows:
         if r["group_id"] is not None and r["group_id"] in groups:
@@ -229,6 +236,21 @@ def candidates(ctx: Ctx, n: int = DEFAULT_PHOTOS) -> list[int]:
         if len(out) >= max(1, min(n, MAX_PHOTOS)):
             break
     return out
+
+
+def choices(ctx: Ctx, source: str = "picks", limit: int = 240) -> list[dict]:
+    """Photos to choose from by hand, each with how often it has been discussed.
+
+    "picks" is everything the user picked; "all" is the best frame of every burst in the library, most promising first.
+    Either way the ones never discussed come first.
+    """
+    seen = studied(ctx)
+    where = "p.flag='pick'" if source == "picks" else "p.is_best=1 AND COALESCE(p.flag,'') != 'reject'"
+    rows = ctx.db.all(
+        f"SELECT p.id, p.flag, p.caption, p.rating, COALESCE(p.vlm_score, p.prefilter, 0) score FROM photos p WHERE p.error IS NULL AND {where}")
+    rows.sort(key=lambda r: (seen.get(r["id"], 0) > 0, r["flag"] != "pick", -(r["rating"] or 0), -(r["score"] or 0), r["id"]))
+    return [{"photo_id": r["id"], "studied": seen.get(r["id"], 0), "picked": r["flag"] == "pick", "caption": r["caption"] or ""}
+            for r in rows[:limit]]  # fmt: skip
 
 
 def _valid(ctx: Ctx, photo_ids: list[int]) -> list[int]:
@@ -259,7 +281,10 @@ def outgoing(ctx: Ctx, n: int = DEFAULT_PHOTOS, photo_ids: list[int] | None = No
     if lead and k:
         lead["est_tokens"] += k * 900 + 3000
         lead["lead"] = True
-    return {"photo_ids": ids, "picks": ctx.db.val("SELECT COUNT(*) FROM photos WHERE flag='pick' AND error IS NULL"),
+    seen = studied(ctx)
+    picks = [r["id"] for r in ctx.db.all("SELECT id FROM photos WHERE flag='pick' AND error IS NULL")]
+    return {"photo_ids": ids, "studied": {str(i): seen.get(i, 0) for i in ids}, "fresh": sum(1 for i in ids if not seen.get(i)),
+            "picks": len(picks), "picks_fresh": sum(1 for i in picks if not seen.get(i)), "chosen": bool(photo_ids),
             "teachers": teachers, "image_px": px, "est_tokens": sum(t["est_tokens"] for t in teachers if t["ready"])}  # fmt: skip
 
 

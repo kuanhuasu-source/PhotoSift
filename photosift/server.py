@@ -1208,9 +1208,15 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
     # --------------------------------------------------------------- seminar
 
     @app.get("/api/seminar")
-    def seminar_overview(n: int = seminar.DEFAULT_PHOTOS):
-        """The notebook, past seminars, and what the next one would send out."""
-        return {**seminar.overview(ctx), "outgoing": seminar.outgoing(ctx, n)}
+    def seminar_overview(n: int = seminar.DEFAULT_PHOTOS, ids: str = ""):
+        """The notebook, past seminars, and what the next one would send out: chosen automatically, or the photos named."""
+        chosen = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+        return {**seminar.overview(ctx), "outgoing": seminar.outgoing(ctx, n, chosen or None)}
+
+    @app.get("/api/seminar/choices")
+    def seminar_choices(source: str = "picks"):
+        """Photos to choose from by hand, with how often each has been discussed."""
+        return seminar.choices(ctx, "all" if source == "all" else "picks")
 
     @app.post("/api/seminar/run")
     def seminar_run(body: SeminarIn):

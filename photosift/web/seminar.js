@@ -1,6 +1,6 @@
 // The seminar: the on-device model and a panel of external models critique the user's picks twice,
 // and the on-device model keeps a short notebook of what it learned.
-import { html, useState, useEffect, useCallback, api, fail, toast, useApp, Icon, thumb, n0 } from './ui.js';
+import { html, useState, useEffect, useCallback, api, fail, toast, useApp, Icon, Dialog, thumb, n0 } from './ui.js';
 import { PhotoViewer } from './library.js';
 
 const when = (ts) => new Date(ts * 1000).toLocaleDateString('zh-TW');
@@ -15,9 +15,17 @@ export function Seminar() {
   const [o, setO] = useState(null);
   const [n, setN] = useState(8);
   const [open, setOpen] = useState(null); // which past seminar is shown
-  const load = useCallback(() => api('/seminar?n=' + n).then(setO).catch(fail), [n]);
-  useEffect(() => { load(); }, [jobTick, n]);
-  useEffect(() => { setOpen(null); }, [jobTick]); // a seminar just finished: show the newest
+  const [chosen, setChosen] = useState(null); // photos the user picked by hand; null lets the app choose
+  const [picking, setPicking] = useState(false);
+  const load = useCallback(() => api(`/seminar?n=${n}${chosen ? `&ids=${chosen.join(',')}` : ''}`).then(setO).catch(fail), [n, chosen]);
+  useEffect(() => { load(); }, [jobTick, n, chosen]);
+  useEffect(() => { setOpen(null); setChosen(null); }, [jobTick]); // a seminar just finished: show the newest, choose afresh
+  useEffect(() => { // coming back from the library after picking more photos: show them without a reload
+    const again = () => { if (!document.hidden) load(); };
+    window.addEventListener('focus', again);
+    document.addEventListener('visibilitychange', again);
+    return () => { window.removeEventListener('focus', again); document.removeEventListener('visibilitychange', again); };
+  }, [load]);
   if (!o) return null;
   const local = status ? status.local : {};
   const out = o.outgoing;
@@ -38,13 +46,22 @@ export function Seminar() {
 
     <div class="card stack">
       <h2>開一場研習</h2>
-      ${o.picks < 2
-        ? html`<p class="muted">研習用的是你自己挑選的照片。先到「圖庫」在幾張照片上按 <code>P</code> 標成挑選，好的、普通的都放一些，模型才看得出差別。</p>`
-        : html`
-          <div class="row wrap"><span class="muted">這次討論</span>
-            <div class="seg">${[4, 6, 8, 10, 12].filter((k) => k <= Math.max(o.picks, 4)).map((k) => html`<button class=${n === k ? 'on' : ''} onClick=${() => setN(k)}>${k} 張</button>`)}</div>
-            <span class="small muted">從你挑選的 ${o.picks} 張裡，先取還沒討論過的；連拍只取一張。</span></div>
-          <div class="minis">${out.photo_ids.map((pid) => html`<img loading="lazy" src=${thumb(pid)} alt="" />`)}</div>`}
+      ${chosen
+        ? html`<div class="row wrap"><span class="muted">這次討論你自己選的 ${out.photo_ids.length} 張</span>
+            <button class="btn sm" onClick=${() => setPicking(true)}>重新選</button>
+            <a class="small" onClick=${() => setChosen(null)}>改回自動挑選</a></div>`
+        : html`<div class="row wrap"><span class="muted">這次討論</span>
+            <div class="seg">${[4, 6, 8, 10, 12].map((k) => html`<button class=${n === k ? 'on' : ''} onClick=${() => setN(k)}>${k} 張</button>`)}</div>
+            <button class="btn sm" onClick=${() => setPicking(true)}>自己選照片</button>
+            <a class="small" title="剛在圖庫挑了新照片，按這裡更新" onClick=${load}>重新整理</a></div>`}
+      ${out.photo_ids.length > 0 && html`<div class="minis marked">${out.photo_ids.map((pid) => html`<span key=${pid}>
+        <img loading="lazy" src=${thumb(pid)} alt="" />
+        ${out.studied[pid] ? html`<i title=${`這張已經在 ${out.studied[pid]} 場研習裡討論過`}>研習過 ${out.studied[pid]} 次</i>` : html`<i class="new">新</i>`}</span>`)}</div>`}
+      ${!chosen && html`<p class="small ${out.photo_ids.length && out.fresh < out.photo_ids.length ? '' : 'muted'}">${
+        o.picks < 2 ? '自動挑選用的是你在圖庫按 P 挑選的照片，目前不到兩張。可以到圖庫多挑幾張（好的、普通的都放一些，模型才看得出差別），或按「自己選照片」直接從整個相片庫選。'
+        : out.fresh === out.photo_ids.length ? `從你挑選的 ${o.picks} 張裡取了還沒研習過的；還有 ${out.picks_fresh - out.fresh} 張沒研習過的留給之後。連拍只取一張。`
+        : out.fresh > 0 ? `你挑選的 ${o.picks} 張裡只剩 ${out.fresh} 張沒研習過，其餘 ${out.photo_ids.length - out.fresh} 張是研習次數最少的。想全部用新照片，可以到圖庫多挑幾張，或按「自己選照片」。`
+        : `你挑選的 ${o.picks} 張都已經研習過了，這幾張是研習次數最少的。重複討論同一批照片學不到新東西，建議到圖庫多挑幾張，或按「自己選照片」從整個相片庫選。`}</p>`}
       <div>
         <h3>評審團</h3>
         <table><tbody>${out.teachers.map((t) => html`<tr>
@@ -57,6 +74,7 @@ export function Seminar() {
       <div class="row wrap">
         <button class="btn primary" disabled=${running || !ready || !local.ok} title=${local.ok ? '' : local.error}
           onClick=${() => startJob('/seminar/run', { photo_ids: out.photo_ids, n })}><${Icon} name="cloud" size=${14} /> 開始研習</button>
+        ${!enough && html`<span class="small faint">至少要兩張照片。</span>`}
         ${enough && !reachable && html`<span class="small faint">評審團裡沒有一位可以連上，請先到設定填入 API key 或安裝命令列工具。</span>`}
         ${ready && html`<span class="small muted">會把這 ${out.photo_ids.length} 張縮小到 ${out.image_px}px 送給每一位評審，第二輪只再送一張縮圖總表。
           合計約 ${n0(out.est_tokens)} tokens（不含模型思考用掉的）。地端模型要評三輪，照片多時需要幾分鐘。</span>`}
@@ -79,9 +97,43 @@ export function Seminar() {
           <td><a onClick=${() => setOpen(s.id)}>${shown === s.id ? '顯示中' : '看紀錄'}</a></td></tr>`)}</tbody></table></div>
     </div>`}
 
+    ${picking && html`<${PhotoPicker} max=${o.max_photos} start=${out.photo_ids} onClose=${() => setPicking(false)}
+      onDone=${(ids) => { setChosen(ids); setPicking(false); }} />`}
     ${shown && html`<${Session} key=${shown + ':' + jobTick} sid=${shown} index=${o.sessions.findIndex((s) => s.id === shown) + 1}
       activeId=${o.knowledge.id} reload=${load} />`}
   </div>`;
+}
+
+// Choosing the photos by hand. Each one shows whether it has been discussed before.
+function PhotoPicker({ max, start, onClose, onDone }) {
+  const [source, setSource] = useState('picks');
+  const [list, setList] = useState(null);
+  const [sel, setSel] = useState(start || []);
+  const [fresh, setFresh] = useState(false);
+  useEffect(() => { setList(null); api('/seminar/choices?source=' + source).then(setList).catch(fail); }, [source]);
+  const toggle = (pid) => setSel((cur) => (cur.includes(pid) ? cur.filter((v) => v !== pid) : cur.length < max ? [...cur, pid] : cur));
+  const shown = (list || []).filter((p) => !fresh || !p.studied || sel.includes(p.photo_id));
+  const unseen = (list || []).filter((p) => !p.studied).length;
+  return html`<${Dialog} wide title="選這場研習要討論的照片" sub=${`好的、普通的都放一些，模型才看得出差別。2 到 ${max} 張。`} onClose=${onClose}
+    footer=${html`<span class="small muted grow">已選 ${sel.length} 張${sel.length >= max ? `（最多 ${max} 張）` : ''}</span>
+      ${sel.length > 0 && html`<a class="small" onClick=${() => setSel([])}>全部取消</a>`}
+      <button class="btn" onClick=${onClose}>取消</button>
+      <button class="btn primary" disabled=${sel.length < 2} onClick=${() => onDone(sel)}>用這 ${sel.length} 張</button>`}>
+    <div class="row wrap" style="margin-bottom:10px">
+      <div class="seg"><button class=${source === 'picks' ? 'on' : ''} onClick=${() => setSource('picks')}>我挑選的</button>
+        <button class=${source === 'all' ? 'on' : ''} onClick=${() => setSource('all')}>整個相片庫</button></div>
+      <label class="check small"><input type="checkbox" checked=${fresh} onChange=${(e) => setFresh(e.target.checked)} /> 只看還沒研習過的</label>
+      <span class="small muted grow">${list ? `${list.length} 張，其中 ${unseen} 張還沒研習過，排在前面。${source === 'all' ? '連拍只列最好的一張，依分數排序。' : ''}` : ''}</span>
+    </div>
+    ${!list && html`<div class="row muted"><span class="spin"></span> 讀取中…</div>`}
+    <div class="pickgrid">${shown.map((p) => html`<div key=${p.photo_id} class=${sel.includes(p.photo_id) ? 'on' : ''} title=${p.caption} onClick=${() => toggle(p.photo_id)}>
+      <img loading="lazy" src=${thumb(p.photo_id)} alt="" />
+      ${sel.includes(p.photo_id) && html`<b>${sel.indexOf(p.photo_id) + 1}</b>`}
+      <span class="chip ${p.studied ? '' : 'fresh'}">${p.studied ? `研習過 ${p.studied} 次` : '還沒研習過'}</span>
+      ${p.picked && source === 'all' && html`<i title="你在圖庫挑選過">P</i>`}</div>`)}</div>
+    ${list && shown.length === 0 && html`<p class="muted">${source === 'picks' ? (list.length ? '你挑選的照片都研習過了。切到「整個相片庫」，或到圖庫再挑幾張。' : '還沒有挑選任何照片。切到「整個相片庫」直接選，或到圖庫在照片上按 P。')
+      : '沒有符合的照片。'}</p>`}
+  <//>`;
 }
 
 // A rule as the notebook holds it. Records written before rules carried conditions hold plain sentences.
@@ -197,7 +249,7 @@ function Session({ sid, index, activeId, reload }) {
       ${s.advice.habits.length > 0 && html`<div><h3>反覆出現的毛病</h3>
         <ol class="problems">${s.advice.habits.map((h) => html`<li><b>${h.pattern}</b>
           <p class="muted">${h.evidence}</p><p><span class="chip local">改成</span>　${h.correction}</p></li>`)}</ol></div>`}
-      ${s.advice.rules.length > 0 && html`<div><h3>評審建議的原則</h3><ol class="rules">${s.advice.rules.map((r) => html`<li>${r}</li>`)}</ol></div>`}
+      ${s.advice.rules.length > 0 && html`<div><h3>評審建議的原則</h3><ol class="rules">${s.advice.rules.map(asRule).map((r) => html`<li><${RuleText} r=${r} /></li>`)}</ol></div>`}
       ${s.advice.copying && html`<p class="small muted">第二輪是思考過還是照抄：${s.advice.copying}</p>`}
     </div>
 

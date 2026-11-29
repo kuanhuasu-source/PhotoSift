@@ -497,3 +497,9 @@ details.record[open] > summary { margin-bottom: 10px; }
 .panel-row { display: grid; grid-template-columns: 64px 110px 150px minmax(260px, 1fr) 150px auto auto; gap: 8px; align-items: center; }
 .panel-row select, .panel-row input { width: 100%; }
 @media (max-width: 900px) { .panel-row { grid-template-columns: 1fr 1fr; } }
+.minis.marked > span { position: relative; display: inline-block; }
+.minis.marked i { position: absolute; left: 3px; bottom: 6px; padding: 0 6px; height: 17px; line-height: 17px; font-size: 10.5px; font-style: normal; border-radius: 9px; background: rgba(0,0,0,.72); color: #ddd; white-space: nowrap; }
+.minis.marked i.new { background: var(--local); color: #06211b; font-weight: 650; }
+.pickgrid .chip.fresh { color: var(--local); }
+.minis.marked img { width: 132px; cursor: default; }
+.minis.marked i { bottom: 5px; }

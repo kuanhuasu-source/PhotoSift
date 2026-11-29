@@ -207,6 +207,24 @@ def test_photos_come_from_the_users_picks(analysed, fakes):
     explicit = seminar.run(ctx, photo_ids=[singles[0], singles[1], singles[0], 99999])
     assert seminar.get(ctx, explicit["id"])["photo_ids"] == singles[:2]
 
+    # every photo carries how often it has been discussed, and the ones discussed least are offered first
+    seen = seminar.studied(ctx)
+    assert sum(seen.values()) == 4 and max(seen.values()) <= 2
+    nxt = seminar.outgoing(ctx, 3)
+    assert nxt["studied"] == {str(i): seen.get(i, 0) for i in nxt["photo_ids"]} and not nxt["chosen"]
+    assert nxt["fresh"] == sum(1 for i in nxt["photo_ids"] if i not in seen) and nxt["picks_fresh"] == len(burst) + len(singles) - len(seen)
+    counts = [seen.get(i, 0) for i in seminar.candidates(ctx, 12)]
+    assert counts == sorted(counts)  # never discussed, then once, then twice
+    mine = seminar.outgoing(ctx, 3, [singles[0], singles[1]])
+    assert mine["chosen"] and mine["photo_ids"] == singles[:2] and mine["fresh"] == sum(1 for i in singles[:2] if i not in seen)
+    picks = seminar.choices(ctx)
+    assert {p["photo_id"] for p in picks} == set(burst) | set(singles) and all(p["picked"] for p in picks)
+    order = [p["studied"] > 0 for p in picks]
+    assert order == sorted(order) and {p["photo_id"]: p["studied"] for p in picks} == {i: seen.get(i, 0) for i in set(burst) | set(singles)}
+    everything = seminar.choices(ctx, "all")
+    assert len(everything) > len(singles) and not all(p["picked"] for p in everything)  # the library, one frame per burst
+    assert len([p for p in everything if p["photo_id"] in burst]) == 1
+
 
 def test_the_notebook_survives_a_model_that_writes_nothing(analysed, fakes, monkeypatch):
     ctx, _ = analysed
@@ -456,7 +474,13 @@ def test_seminar_over_http(client):
     assert j["status"] == "error" and "至少要兩張" in j["error"]
     pick(ctx, 4)
     o = client.get("/api/seminar", params={"n": 3}).json()
-    assert len(o["outgoing"]["photo_ids"]) == 3 and o["outgoing"]["teachers"][0]["name"]
+    assert len(o["outgoing"]["photo_ids"]) == 3 and o["outgoing"]["teachers"][0]["name"] and o["outgoing"]["fresh"] == 3
+    offered = client.get("/api/seminar/choices").json()
+    assert len(offered) == 4 and all(p["studied"] == 0 and p["picked"] for p in offered)
+    assert len(client.get("/api/seminar/choices", params={"source": "all"}).json()) > 4
+    two = [offered[3]["photo_id"], offered[0]["photo_id"]]
+    mine = client.get("/api/seminar", params={"ids": ",".join(map(str, two))}).json()["outgoing"]
+    assert mine["photo_ids"] == two and mine["chosen"]  # the user's own choice, in the user's order
     client.post("/api/seminar/run", json={"n": 3})
     j = wait(client)
     assert j["status"] == "done" and j["result"]["photos"] == 3 and j["result"]["rules"] == 2 and j["result"]["added"] == 2
