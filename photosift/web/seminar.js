@@ -4,7 +4,7 @@ import { html, useState, useEffect, useCallback, api, fail, toast, useApp, Icon,
 import { PhotoViewer } from './library.js';
 
 export const when = (ts) => new Date(ts * 1000).toLocaleDateString('zh-TW');
-const SOURCE = { seminar: '研習後它自己寫的', teacher: '直接採用評審的建議', user: '你手動編輯' };
+const SOURCE = { seminar: '研習後它自己寫的', teacher: '直接採用評審的建議', user: '你手動編輯', masters: '研讀大師作品後寫的' };
 const VERDICT = { better: ['更接近評審團', 'good'], worse: ['沒有更接近', 'bad'], same: ['差不多', ''] };
 const rank = (v) => (v == null ? '—' : v.toFixed(2));
 const gap = (v) => (v == null ? '—' : v.toFixed(1));

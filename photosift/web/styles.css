@@ -511,3 +511,14 @@ details.record[open] > summary { margin-bottom: 10px; }
 .vgrid img { width: 100%; aspect-ratio: 3/2; object-fit: contain; background: #0c0c0b; display: block; }
 .vgrid figcaption { padding: 9px 11px 11px; display: flex; flex-direction: column; gap: 5px; }
 .tiles > .tile { height: auto; min-width: 0; cursor: default; }
+/* masters collection */
+.works { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 14px; }
+.work { background: var(--panel-2); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.work img { width: 100%; aspect-ratio: 3/2; object-fit: cover; display: block; }
+.work .nopic { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px; background: var(--panel-3); color: var(--muted); }
+.work > .stack { padding: 11px 13px 13px; }
+label.theme { display: inline-flex; gap: 8px; align-items: flex-start; padding: 7px 11px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+label.theme.on { border-color: var(--local); }
+label.theme span { display: flex; flex-direction: column; }
+label.opt { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+label.opt input { margin-top: 3px; }

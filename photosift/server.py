@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (cloud, config, contest, editing, exhibition, export, grouping, imaging, local_vlm, mentor, notebook, pipeline, retouch,
+from . import (cloud, config, contest, editing, exhibition, export, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, retouch,
                retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
@@ -213,6 +213,22 @@ class HandInIn(BaseModel):
 class SeminarIn(BaseModel):
     photo_ids: list[int] | None = None
     n: int = seminar.DEFAULT_PHOTOS
+
+
+class ThemesIn(BaseModel):
+    source: str = "picks"
+
+
+class FindIn(BaseModel):
+    themes: list[dict]
+    per_theme: int = 3
+    commons: bool = True
+    web: bool = True
+
+
+class StudyIn(BaseModel):
+    ids: list[int] | None = None
+    n: int = masters.STUDY_DEFAULT
 
 
 class AdoptIn(BaseModel):
@@ -1255,6 +1271,60 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             return notebook.activate(ctx, kid or None, _kind(kind))
         except KeyError:
             raise HTTPException(404, "找不到這個版本")
+
+    # ------------------------------------------------------- masters collection
+
+    @app.get("/api/masters")
+    def masters_list():
+        return masters.listing(ctx)
+
+    @app.post("/api/masters/themes")
+    def masters_themes(body: ThemesIn):
+        """What the user's photos are about, worked out by the on-device model. Nothing leaves the machine."""
+        return masters.themes(ctx, "all" if body.source == "all" else "picks")
+
+    @app.post("/api/masters/outgoing")
+    def masters_outgoing(body: FindIn):
+        return masters.outgoing(ctx, body.themes, body.web)
+
+    @app.post("/api/masters/find")
+    def masters_find(body: FindIn):
+        if not body.commons and not body.web:
+            raise HTTPException(400, "請至少選一個來源。")
+
+        def run(job):
+            job.stage = "尋找大師作品"
+            return masters.find(ctx, body.themes, body.per_theme, body.commons, body.web, job.progress, job.cancelled)
+
+        return jobs.submit("masters_find", "尋找大師作品", run).to_dict()
+
+    @app.patch("/api/masters/{mid}")
+    def masters_decide(mid: int, body: StatusIn):
+        try:
+            masters.decide(ctx, mid, body.status)
+        except KeyError:
+            raise HTTPException(404)
+        except ValueError:
+            raise HTTPException(400, "不支援的狀態")
+        return masters.listing(ctx)
+
+    @app.get("/api/masters/{mid}/image")
+    def masters_image(mid: int):
+        try:
+            p = masters.image_path(ctx, mid)
+        except KeyError:
+            raise HTTPException(404)
+        if not p.exists():
+            raise HTTPException(404)
+        return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.post("/api/masters/study")
+    def masters_study(body: StudyIn):
+        def run(job):
+            job.stage = "研讀大師作品"
+            return masters.study(ctx, body.ids, body.n, job.progress, job.cancelled)
+
+        return jobs.submit("masters_study", "研讀大師作品", run).to_dict()
 
     # ------------------------------------------------------- retouching seminar
 

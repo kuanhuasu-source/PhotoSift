@@ -161,7 +161,7 @@ def tidy_advice(a: dict) -> dict:
 
 
 def reflect(vlm, craft: str, advice: dict, old: list[dict], notes: str = "評審筆記",
-            no_numbers: str = "不要提到分數，不寫給高分、扣分或幾分") -> tuple[str, list[dict], list[dict], str]:  # fmt: skip
+            no_numbers: str = "不要提到分數，不寫給高分、扣分或幾分", read: str | None = None) -> tuple[str, list[dict], list[dict], str]:  # fmt: skip
     """The on-device model reads a teacher's advice and decides what to write in its notebook.
 
     Returns (what it says it learned, rules to add, rewordings of its own rules, who wrote them). It takes on
@@ -172,8 +172,9 @@ def reflect(vlm, craft: str, advice: dict, old: list[dict], notes: str = "評審
     said = (f"整體：{advice['summary']}\n" + "".join(f"做得好：{x}\n" for x in advice["did_well"])
             + "".join(f"毛病：{h['pattern']}（{h['evidence']}）→ {h['correction']}\n" for h in advice["habits"])
             + "建議的原則（括號裡是適用的照片）：\n" + _numbered(offered))  # fmt: skip
+    opening = f"資深{craft}看完你這次的表現後，給了下面的建議：\n{said}" if read is None else f"{read}\n\n從中整理出的原則（括號裡是適用的照片）：\n{_numbered(offered)}"
     user = (
-        f"資深{craft}看完你這次的表現後，給了下面的建議：\n{said}\n\n"
+        f"{opening}\n\n"
         f"你目前的{notes}（之後會一直累積，這次不需要重寫）：\n" + (_numbered(old) if old else "（還沒有）")
         + "\n\n請讀完建議、想一想，然後決定要在筆記裡加上什麼：\n"
         "- reflection：這次你學到最重要的一件事，用你自己的話，一兩句\n"
@@ -553,7 +554,7 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
     # notebook: the on-device model reads the advice and adds to its notebook, in its own words
     if not step("地端模型讀建議並把學到的寫進筆記"):
         return {"cancelled": True}
-    old, offered = before["rules"], advice["rules"]
+    old = before["rules"]
     reflection, add, revise, by = reflect(vlm, "評審", advice, old)
 
     keep = ("i", "label", "name", "provider", "access", "model", "effort", "lead", "error", "tokens_in", "tokens_out", "seconds", "calls",
@@ -632,6 +633,33 @@ def run(ctx: Ctx, photo_ids: list[int] | None = None, n: int = DEFAULT_PHOTOS, p
     return {"id": sid, "photos": len(ids), "tokens": tokens, "teachers": len(live), "dropped": len(teachers) - len(live),
             "rank_before": r1["rank"], "gap_before": r1["gap"], "rules": len(rules), "added": len(added), "revised": len(revised),
             "written_by": by, "verdict": (data["retest"] or {}).get("verdict"), "adopted": data["adopted"]}  # fmt: skip
+
+
+def recheck(ctx: Ctx, vlm, step=lambda: True) -> dict | None:
+    """A free check of the notebook as it is now, against the last seminar: its photos, and what the panel concluded.
+
+    Used when the notebook changes for a reason other than a seminar. None when there is no seminar to check
+    against, or the on-device model could not judge every photo.
+    """
+    r = ctx.db.one("SELECT id, photo_ids, data FROM seminars ORDER BY id DESC LIMIT 1")
+    if r is None:
+        return None
+    d = json.loads(r["data"])
+    ids = [p for p in json.loads(r["photo_ids"]) if str(p) in d["photos"] and ctx.db.one("SELECT id FROM photos WHERE id=? AND error IS NULL", (p,))]
+    if len(ids) < 2:
+        return None
+    panel = [{"scores": d["photos"][str(p)]["panel2"]} for p in ids]
+    # what it scored with the notebook that seminar left in use: after the retest, or before it if that session was held back
+    kept = d.get("adopted", True)
+    then = [(d["photos"][str(p)].get("local3") if kept else None) or d["photos"][str(p)]["local1"] for p in ids]
+    try:
+        again = _local_round(ctx, vlm, ids, lambda pid: CRITIC + guide(ctx, pid), ctx.settings.local.image_px, step)
+    except (local_vlm.LocalModelError, OSError):
+        return None
+    if again is None or not all(again):
+        return None
+    was, now = agreement(zip(then, panel)), agreement(zip(again, panel))
+    return {"seminar_id": r["id"], "photos": len(ids), "before": was, "after": now, "verdict": _verdict(was, now)}
 
 
 # --------------------------------------------------------------------- state

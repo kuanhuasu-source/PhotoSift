@@ -27,6 +27,19 @@ function jobSummary(j) {
   if (j.kind === 'exhibit_curate') return `策展完成：「${r.title}」，${r.works} 張作品分成 ${r.chapters} 個章節，另有 ${r.reserves} 張候補` + (r.tokens ? `，用了 ${n0(r.tokens)} tokens。` : '。');
   if (j.kind === 'exhibit_package') return `交件資料夾完成：${r.count} 張作品檔、說明牌簡報和海報${r.zip ? '，已另外打包成 zip' : ''}。原始檔沒有變動。`
     + (r.poster_text === false ? '這台電腦找不到中文字型，所以海報上只有照片、沒有文字。' : '');
+  if (j.kind === 'masters_find') {
+    if (r.cancelled) return '已取消。';
+    return `找到 ${r.found} 件，放在「待審」：${r.images} 件可以存圖、${r.links} 筆連結。`
+      + (r.dropped ? `另有 ${r.dropped} 筆因為網址不在搜尋結果裡或網頁不存在而捨棄。` : '')
+      + (r.unverified ? `${r.unverified} 筆的網頁無法自動確認，請自己點開看。` : '')
+      + (r.tokens ? `用了 ${n0(r.tokens)} tokens。` : '沒有花 token。') + (r.notes && r.notes.length ? ` ${r.notes.join(' ')}` : '');
+  }
+  if (j.kind === 'masters_study') {
+    if (r.cancelled) return '已取消，筆記沒有變動。';
+    const head = `研讀了 ${r.works} 件作品（${r.viewed} 件有圖，它先自己評過），沒有花 token。`;
+    if (r.adopted === false) return `${head}它想加 ${r.added} 條筆記，但用上一場研習的照片檢查後變差了，所以沒有採用。`;
+    return `${head}評審筆記新增 ${r.added} 條，現在共 ${r.rules} 條` + (r.verdict ? '，檢查通過。' : '。');
+  }
   if (j.kind === 'retouch_seminar') {
     if (r.cancelled) return '後製研習已取消，筆記沒有變動。';
     const g = r.local_gain == null ? '' : `盲評時地端模型的後製平均讓分數 ${r.local_gain > 0 ? '+' : ''}${r.local_gain.toFixed(1)} 分（${r.local_better} 張變好、${r.local_worse} 張變差）。`;

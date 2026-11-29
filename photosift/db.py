@@ -189,6 +189,31 @@ CREATE TABLE IF NOT EXISTS seminars (
     tokens INTEGER NOT NULL DEFAULT 0
 );
 
+-- The masters collection: admired work by others, with what experts said about it, to study from.
+CREATE TABLE IF NOT EXISTS masters (
+    id INTEGER PRIMARY KEY,
+    created_at REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'candidate',   -- candidate | kept | rejected
+    kind TEXT NOT NULL,         -- image: a freely licensed picture, kept with its file | link: a page elsewhere, address only
+    url TEXT NOT NULL UNIQUE,
+    title TEXT, author TEXT, source TEXT, year TEXT,
+    theme TEXT,                 -- which of the user's themes it was found for
+    license TEXT, attribution TEXT,
+    image TEXT,                 -- file name under <home>/masters, for kind=image
+    commentary TEXT,            -- json: {summary, quote, quote_by, raw}
+    lessons TEXT,               -- json: [{text, when, when_en}], what there is to learn from it
+    why TEXT,                   -- how it relates to the user's own photos
+    verified INTEGER,           -- 1 the page answered, 0 it did not, NULL it could not be checked
+    studied INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS master_studies (
+    id INTEGER PRIMARY KEY,
+    created_at REAL NOT NULL,
+    master_ids TEXT NOT NULL,   -- json
+    data TEXT NOT NULL          -- json: what the on-device model said, what it added to its notebook, the check afterwards
+);
+
 -- A retouching seminar: the on-device model and external models each edit the same photos, and the
 -- versions are judged blind against the original.
 CREATE TABLE IF NOT EXISTS retouch_sessions (

@@ -129,10 +129,13 @@ class FakeVLM:
         props = (schema or {}).get("properties", {})
         if "title" in props:
             return {"title": "測試活動"}
+        if "themes" in props:  # masters collection: what the photos are about, with words to search by
+            return {"themes": [{"zh": "長曝瀑布與溪流", "en": "waterfall long exposure forest"}, {"zh": "zh：市場裡的人", "en": "en: street market portrait"},
+                               {"zh": "重複的", "en": "Waterfall Long Exposure Forest"}, {"zh": "只有中文", "en": "沒有英文"}]}  # fmt: skip
         if "adopt" in props:  # seminar: which of the teacher's rules it writes into its notebook, in its own words
             import re
 
-            theirs, mine = re.split(r"你目前的(?:評審|後製)筆記", user.split("建議的原則")[1])
+            theirs, mine = re.split(r"你目前的(?:評審|後製)筆記", re.split(r"(?:建議的|整理出的)原則", user)[1])
             offered = re.findall(r"^(\d+)\. （", theirs, flags=re.M)
             self.k = getattr(self, "k", 0) + 1
             return {"reflection": f"測試文字{self.k}", "adopt": [{"no": int(n), "rule": f"我的話{self.k}：第 {n} 條"} for n in offered[:2]] + [{"no": 99, "rule": "不存在的編號"}],
@@ -278,6 +281,22 @@ class FakeProvider:
                 "exercises": [{"title": "練習穩定持機", "how": "同一個畫面連拍三張", "why": "模糊太多", "metric": "blur_rate"},
                               {"title": "寫拍攝筆記", "how": "每次拍完寫三行", "why": "養成習慣", "metric": "不存在的量測"}],
             }
+        elif "items" in props:  # masters collection: search notes and reviewers' discussions turned into entries
+            import re
+
+            text = "\n".join(p for p in parts if isinstance(p, str))
+            lesson = [{"rule": "長曝的水流要留一處靜止的東西當對照，否則整張都糊成一片", "applies": "長時間曝光的水景", "applies_en": "a long exposure photo of flowing water"}]
+            data = {"items": [{"ref": ref, "url": "", "title": "", "author": "", "source": "", "year": "", "kind": "特色圖片",
+                               "summary": f"評審稱讚 {ref} 的層次", "quote": "Wonderful light", "quote_by": "Reviewer", "why": "層次分明", "lessons": lesson}
+                              for ref in re.findall(r"^\[(A\d+)\]", text, flags=re.M)]}  # fmt: skip
+            for ref in re.findall(r"^\[(B\d+)\]", text, flags=re.M):
+                found = re.findall(r"https?://\S+", text.split(f"[{ref}]")[1].split("\n\n[")[0])
+                for k, url in enumerate(found):
+                    data["items"].append({"ref": ref, "url": url, "title": f"得獎作品 {k + 1}", "author": "某攝影師", "source": "某比賽", "year": "2025",
+                                          "kind": "得獎作品", "summary": "評審說光線的方向讓主體浮出來", "quote": "", "quote_by": "", "why": "光線",
+                                          "lessons": [{"rule": "側光下先看主體邊緣有沒有被光勾出來", "applies": "所有照片", "applies_en": ""}]})  # fmt: skip
+                data["items"].append({"ref": ref, "url": "https://example.org/made-up-by-the-model", "title": "不存在的頁面", "author": "", "source": "",
+                                      "year": "", "kind": "報導", "summary": "", "quote": "", "quote_by": "", "why": "", "lessons": []})  # fmt: skip
         elif "edits" in props:  # retouching seminar: an edit for each photo. This teacher always brightens.
             item = props["edits"]["items"]["properties"]
             if self.fail == "always":
@@ -342,6 +361,14 @@ class FakeProvider:
             raise AssertionError(f"unexpected schema: {list(props)}")
         return CloudResult(data=data, input_tokens=1000 * max(len(images), 1), output_tokens=200, model=self.model,
                            seconds=0.01, images=len(images))  # fmt: skip
+
+    def search(self, prompt, max_tokens=6000):  # the web search a masters collection is built from
+        from photosift.cloud import CloudResult
+
+        self.calls.append({"images": 0, "ids": [], "props": ["search"], "text": prompt})
+        text = ("1. Night Market — https://contest.example.org/winners/2025/night-market judges praised the light.\n"
+                "2. A talk on street portraits: https://talks.example.org/street-portraits.\n3. Gone page https://gone.example.org/404")
+        return text, CloudResult(data={}, input_tokens=400, output_tokens=300, model=self.model, seconds=0.01, images=0)
 
     def list_models(self):
         return ["fake-cloud"]

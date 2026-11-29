@@ -69,6 +69,26 @@ class GeminiProvider(Provider):
             images=sum(isinstance(p, Img) for p in parts),
         )
 
+    def search(self, prompt: str, max_tokens: int = 6000) -> tuple[str, CloudResult]:
+        """An answer written after searching the web (Google Search grounding): the text, and what the call cost.
+
+        The answer is prose. Addresses in it are the model's own words about what it found, so they are
+        checked by whoever uses them.
+        """
+        body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
+                "generationConfig": {"maxOutputTokens": max_tokens, "thinkingConfig": {"thinkingLevel": "low"}}}  # fmt: skip
+        # looking things up and listing them takes no deep thought; at the configured effort a search cost three times as much
+        t0 = time.time()
+        d = post_json(f"{BASE}/models/{self.model}:generateContent", body, self._headers(), "Gemini")
+        c = (d.get("candidates") or [{}])[0]
+        text = "".join(p.get("text", "") for p in (c.get("content") or {}).get("parts", []) if not p.get("thought"))
+        if not text.strip():
+            raise CloudError("Gemini 沒有找到任何東西，請換個主題再試。")
+        u = d.get("usageMetadata") or {}
+        return text, CloudResult(data={}, input_tokens=u.get("promptTokenCount", 0),
+                                 output_tokens=u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0),
+                                 model=d.get("modelVersion", self.model), seconds=time.time() - t0, images=0)  # fmt: skip
+
     def list_models(self) -> list[str]:
         try:
             r = httpx.get(f"{BASE}/models", params={"pageSize": 300}, headers=self._headers(), timeout=20)
