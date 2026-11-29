@@ -41,6 +41,11 @@ FEATURED = 'incategory:"Featured pictures on Wikimedia Commons"'
 FREE = re.compile(r"^(cc0|cc by(-sa)?( \d|$)|public domain|pd\b)", re.I)  # licences that allow keeping a copy
 MAX_THEMES, MAX_PER_THEME, KEEP_PX = 6, 6, 1600
 STUDY_DEFAULT, STUDY_MAX = 4, 6
+# Measured once with Gemini CLI 0.71: one theme's search was 105,000 prompt tokens (59,000 of them cached) in 72 seconds,
+# against 1,100 tokens in 14 seconds through the API. Every call carries the tool's own instructions.
+SEARCH_CLI_TOKENS, DIGEST_CLI_TOKENS = 110_000, 25_000
+FORWARD = re.compile(r"https://vertexaisearch\.cloud\.google\.com/grounding-api-redirect/[A-Za-z0-9_\-=%.~]+")
+NO_ADDRESS = "(address not available)"
 THEME_SCHEMA = {
     "type": "object",
     "properties": {"themes": {"type": "array", "items": {"type": "object", "properties": {"zh": {"type": "string"}, "en": {"type": "string"}},
@@ -100,6 +105,30 @@ def check_link(url: str) -> bool | None:
     if r.status_code < 400:
         return True
     return False if r.status_code in (404, 410) else None  # anything else is a site turning a program away, not a missing page
+
+
+def where_it_leads(link: str) -> str | None:
+    """The page a search engine's forwarding link points to, or None when that could not be found out."""
+    try:
+        r = httpx.get(link, headers={"User-Agent": UA}, timeout=12.0, follow_redirects=False)
+    except httpx.HTTPError:
+        return None
+    to = r.headers.get("location", "")
+    return to if r.status_code in (301, 302, 303, 307, 308) and to.startswith("http") and not FORWARD.match(to) else None
+
+
+def settle(text: str) -> tuple[str, int]:
+    """Search notes with forwarding links replaced by the pages they lead to, and how many could not be followed.
+
+    Google's search hands some tools a forwarding link in place of a page's address. Those stop working after
+    a while, so one is never kept: it is followed now, or the item goes without an address and is left out.
+    """
+    lost = 0
+    for link in dict.fromkeys(FORWARD.findall(text)):
+        real = where_it_leads(link)
+        lost += real is None
+        text = text.replace(link, real or NO_ADDRESS)
+    return text, lost
 
 
 def _plain(markup: str, n: int) -> str:
@@ -272,12 +301,34 @@ def _clean_themes(raw) -> list[dict]:
 # --------------------------------------------------------------------- finding
 
 
+def searcher(ctx: Ctx) -> dict | None:
+    """Who looks things up on the web: Gemini, through its API or through its command-line tool, each with Google search.
+
+    The way Gemini is reached in Settings is tried first. None when neither is set up.
+    """
+    s = ctx.settings
+    for access in dict.fromkeys([cloud.access_of(s, "gemini"), "api", "cli"]):
+        if access not in ("api", "cli"):  # the subscription tool has not been seen to search; it is not relied on for this
+            continue
+        sp = cloud.spec_of(s, {"provider": "gemini", "access": access})
+        if cloud.ready(s, sp):
+            return sp
+    return None
+
+
+NEEDS_GEMINI = "上網搜尋要用 Gemini 的 Google 搜尋：請到設定填入 Gemini 的 API key，或安裝 Gemini CLI；或者只找維基共享資源的特色圖片。"
+
+
 def outgoing(ctx: Ctx, wanted: list[dict], web: bool = True) -> dict:
-    """What a search would send out, for the user to see first."""
+    """What a search would send out, and through what, for the user to see first."""
     ts = _clean_themes(wanted)
-    sp = cloud.spec_of(ctx.settings, {"provider": "gemini", "access": "api"})
-    return {"themes": ts, "sends": [t["en"] for t in ts], "model": sp["model"] or "gemini-flash-latest", "ready": cloud.ready(ctx.settings, sp),
-            "est_tokens": (len(ts) * 3600 + 500) if web and ts else (len(ts) * 1200 if ts else 0)}  # fmt: skip
+    sp = searcher(ctx)
+    via = sp["access"] if sp else None
+    # measured: about 3,600 tokens a theme through the API; the command-line tool carries its own instructions on every call
+    each, once = (3600, 500) if via != "cli" else (SEARCH_CLI_TOKENS, DIGEST_CLI_TOKENS)
+    return {"themes": ts, "sends": [t["en"] for t in ts], "model": (sp["model"] if sp else "") or ("gemini-flash-latest" if via == "api" else ""),
+            "ready": sp is not None, "via": via,
+            "est_tokens": (len(ts) * each + once) if web and ts else (len(ts) * 1200 if ts else 0)}  # fmt: skip
 
 
 def find(ctx: Ctx, wanted: list[dict], per_theme: int = 3, commons: bool = True, web: bool = True,
@@ -288,12 +339,10 @@ def find(ctx: Ctx, wanted: list[dict], per_theme: int = 3, commons: bool = True,
         raise ValueError("請先整理出至少一個主題。")
     per_theme = max(1, min(per_theme, MAX_PER_THEME))
     have = {r["url"] for r in ctx.db.all("SELECT url FROM masters")}
-    prov = None
-    sp = cloud.spec_of(ctx.settings, {"provider": "gemini", "access": "api"})
-    if cloud.ready(ctx.settings, sp):
-        prov = cloud.build(ctx.settings, sp)
+    sp = searcher(ctx)
+    prov = cloud.build(ctx.settings, sp) if sp else None
     if web and (prov is None or not hasattr(prov, "search")):
-        raise CloudError("上網搜尋需要 Gemini 的 API key，請到設定填入；或者只找維基共享資源的特色圖片。")
+        raise CloudError(NEEDS_GEMINI)
     editor = prov  # who turns the raw material into entries: Gemini when it is set up, otherwise the first teacher that is
     if editor is None:
         for other in cloud.panel_specs(ctx.settings):
@@ -301,7 +350,7 @@ def find(ctx: Ctx, wanted: list[dict], per_theme: int = 3, commons: bool = True,
                 editor = cloud.build(ctx.settings, other)
                 break
     total = len(ts) * (int(commons) + int(web)) + 2
-    done, notes, tokens, missed = 0, [], 0, 0
+    done, notes, tokens, missed, unfollowed = 0, [], 0, 0, 0
     pictures: list[dict] = []
     found_text: list[tuple[dict, str]] = []
 
@@ -354,6 +403,8 @@ def find(ctx: Ctx, wanted: list[dict], per_theme: int = 3, commons: bool = True,
                 "List only pages you actually found in the search results, with their exact addresses. If you are not sure of an address, leave the item out.")
             contest.log_call(ctx, res, prov.name, "masters_search", None)
             tokens += res.input_tokens + res.output_tokens
+            text, lost = settle(text)
+            unfollowed += lost
             found_text.append((t, text))
 
     # one text-only call turns the reviewers' discussions and the search notes into entries, in Chinese, with what to learn from each
@@ -371,7 +422,7 @@ def find(ctx: Ctx, wanted: list[dict], per_theme: int = 3, commons: bool = True,
             + "\n\n".join(blocks)
             + "\n\n請把每一件作品或每一篇文章整理成一筆：\n"
             "- ref：資料的代號。A 類照抄（例如 A2）；B 類寫它來自哪一份筆記（例如 B1）\n"
-            "- url：B 類填筆記裡那一筆的完整網址，必須和筆記裡的一字不差，筆記裡沒有網址的那一筆就不要整理；A 類留空字串\n"
+            f"- url：B 類填筆記裡那一筆的完整網址，必須和筆記裡的一字不差，筆記裡沒有網址（或寫著 {NO_ADDRESS}）的那一筆就不要整理；A 類留空字串\n"
             "- title / author / source / year：標題、攝影者或講者、出處（比賽、媒體或機構）、年份；不知道就留空字串，不要猜\n"
             f"- kind：{'、'.join(KINDS)} 其中之一\n"
             "- summary：專家或評審怎麼評這件作品，兩三句話，只寫資料裡有的\n"
@@ -405,7 +456,7 @@ def find(ctx: Ctx, wanted: list[dict], per_theme: int = 3, commons: bool = True,
     for e in entries:
         ref = str(e.get("ref", "")).strip().upper()
         url = str(e.get("url", "")).strip().rstrip(".,;)）。")
-        if not ref.startswith("B") or not url.startswith("http") or url in have:
+        if not ref.startswith("B") or not url.startswith("http") or url in have or FORWARD.match(url):
             continue
         j = int(re.sub(r"\D", "", ref) or 0) - 1
         if not (0 <= j < len(found_text)) or url not in found_text[j][1]:
@@ -426,8 +477,10 @@ def find(ctx: Ctx, wanted: list[dict], per_theme: int = 3, commons: bool = True,
     progress(total, total, "完成")
     if missed:
         notes.append(f"有 {missed} 張特色圖片的圖檔下載不了，這次先略過；下次尋找時會再試。")
+    if unfollowed:
+        notes.append(f"搜尋結果裡有 {unfollowed} 個網址是搜尋引擎的暫時轉址，而且解不開，那幾筆沒有收進來。")
     return {"found": images + links, "images": images, "links": links, "unverified": unverified, "dropped": dropped, "missed": missed,
-            "tokens": tokens, "notes": notes[:4]}  # fmt: skip
+            "unfollowed": unfollowed, "tokens": tokens, "notes": notes[:4]}  # fmt: skip
 
 
 # ----------------------------------------------------------------------- state

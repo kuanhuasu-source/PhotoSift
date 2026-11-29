@@ -282,24 +282,30 @@ class GeminiCLIProvider(Provider):
                 "回答必須是一個 JSON 物件，前後不要有任何其他文字，並且符合下面的 JSON Schema：\n"
                 + json.dumps(schema, ensure_ascii=False)
             )
-            # The prompt goes in on standard input; `-p` only switches the tool to its non-interactive mode.
-            # Plan mode is its read-only mode, and the folder is one PhotoSift has just made.
-            argv = [exe, "-p", "Follow the instructions given on standard input.", "-o", "json", "--approval-mode", "plan", "--skip-trust"]
-            if self.model:
-                argv += ["-m", self.model]
-            r = _run(argv, cwd=tmp, env=_env("gemini", exe), stdin=full, label="Gemini CLI")
-        out = _last_json(r.stdout) or _whole_json(r.stdout)
-        if out is None:
-            raise CloudError(f"Gemini CLI 沒有回傳結果：{_tail(r.stderr or r.stdout)}　{LOGIN_HINT['gemini']}")
-        if out.get("error") or r.returncode != 0:
-            err = out.get("error")
-            raise CloudError(f"Gemini CLI 回報錯誤：{_tail(str(err.get('message') if isinstance(err, dict) else err or r.stderr))}　{LOGIN_HINT['gemini']}")
+            out, tokens_in, tokens_out, used = self._ask(exe, full, tmp)
         try:
             data = local_vlm.parse_json(str(out.get("response") or ""))
         except (local_vlm.LocalModelError, ValueError) as e:
             raise CloudError("Gemini CLI 沒有回傳符合格式的 JSON。") from e
         if not isinstance(data, dict) or any(k not in data for k in schema.get("required", [])):
             raise CloudError("Gemini CLI 的回答缺少必要的欄位。")
+        return CloudResult(data=data, input_tokens=tokens_in, output_tokens=tokens_out, model=used + "（命令列）",
+                           seconds=time.time() - t0, images=len(files))  # fmt: skip
+
+    def _ask(self, exe: str, full: str, folder: str) -> tuple[dict, int, int, str]:
+        """One run of the tool: what it printed, the tokens it used, and the model that did most of the answering."""
+        # The prompt goes in on standard input; `-p` only switches the tool to its non-interactive mode.
+        # Plan mode is its read-only mode, and the folder is one PhotoSift has just made.
+        argv = [exe, "-p", "Follow the instructions given on standard input.", "-o", "json", "--approval-mode", "plan", "--skip-trust"]
+        if self.model:
+            argv += ["-m", self.model]
+        r = _run(argv, cwd=folder, env=_env("gemini", exe), stdin=full, label="Gemini CLI")
+        out = _last_json(r.stdout) or _whole_json(r.stdout)
+        if out is None:
+            raise CloudError(f"Gemini CLI 沒有回傳結果：{_tail(r.stderr or r.stdout)}　{LOGIN_HINT['gemini']}")
+        if out.get("error") or r.returncode != 0:
+            err = out.get("error")
+            raise CloudError(f"Gemini CLI 回報錯誤：{_tail(str(err.get('message') if isinstance(err, dict) else err or r.stderr))}　{LOGIN_HINT['gemini']}")
         tokens_in = tokens_out = 0
         models = (out.get("stats") or {}).get("models") or {}
         for m in models.values():
@@ -307,8 +313,26 @@ class GeminiCLIProvider(Provider):
             tokens_in += t.get("prompt", t.get("input", 0)) or 0
             tokens_out += (t.get("candidates", 0) or 0) + (t.get("thoughts", 0) or 0)
         used = max(models, key=lambda k: ((models[k] or {}).get("tokens") or {}).get("candidates", 0) or 0) if models else (self.model or "gemini")
-        return CloudResult(data=data, input_tokens=tokens_in, output_tokens=tokens_out, model=used + "（命令列）",
-                           seconds=time.time() - t0, images=len(files))  # fmt: skip
+        return out, tokens_in, tokens_out, used
+
+    def search(self, prompt: str, max_tokens: int = 6000) -> tuple[str, CloudResult]:
+        """An answer written after searching the web with the tool's own Google search: the text, and what it cost.
+
+        Left to itself the tool searches round after round and opens pages, for minutes; it is told to search
+        a few times and answer from that. It runs in an empty folder in its read-only mode, where searching is
+        allowed and changing anything is not.
+        """
+        exe = self._exe()
+        t0 = time.time()
+        with tempfile.TemporaryDirectory(prefix="photosift-") as tmp:
+            out, tokens_in, tokens_out, used = self._ask(exe, (
+                f"{prompt}\n\n"
+                "How to work: use only your web search tool, at most 3 searches, then write the answer from what those searches returned. "
+                "Do not open pages, do not run commands, do not read or write files, and do not make a plan first."), tmp)  # fmt: skip
+        text = str(out.get("response") or "")
+        if not text.strip():
+            raise CloudError("Gemini CLI 沒有找到任何東西，請換個主題再試。")
+        return text, CloudResult(data={}, input_tokens=tokens_in, output_tokens=tokens_out, model=used + "（命令列）", seconds=time.time() - t0, images=0)
 
     def list_models(self) -> list[str]:
         return []

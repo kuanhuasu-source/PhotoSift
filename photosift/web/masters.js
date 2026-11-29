@@ -66,14 +66,16 @@ export function Masters() {
         <label class="opt"><input type="checkbox" checked=${src.commons} onChange=${(e) => setSrc({ ...src, commons: e.target.checked })} />
           <span><b>維基共享資源的特色圖片</b>　<span class="small muted">自由授權，可以把圖存下來讓地端模型看著練習；附當時評審的討論。查詢本身免費。</span></span></label>
         <label class="opt"><input type="checkbox" checked=${src.web} onChange=${(e) => setSrc({ ...src, web: e.target.checked })} />
-          <span><b>上網找得獎作品、專家講評與講座</b>　<span class="small muted">用 Gemini 的 Google 搜尋。只存網址和評論摘要，不存圖。</span></span></label>
+          <span><b>上網找得獎作品、專家講評與講座</b>　<span class="small muted">用 Gemini 的 Google 搜尋（API key 或 Gemini CLI，依設定頁的連線方式）。只存網址和評論摘要，不存圖。</span></span></label>
       </div>
       <div class="row wrap">
         <button class="btn primary" disabled=${running || !ready} onClick=${() => startJob('/masters/find', { themes: chosen, per_theme: 3, commons: src.commons, web: src.web })}>
           <${Icon} name="cloud" size=${14} /> 開始尋找</button>
         ${chosen.length === 0 ? html`<span class="small faint">先整理或輸入至少一個題材。</span>`
           : html`<span class="small muted">會送出去的只有這幾組字：${chosen.map((t) => html`<code style="margin-right:6px">${t.en}</code>`)}
-              ${out ? `約 ${n0(out.est_tokens)} tokens（${out.model}）。` : ''}${src.web && out && !out.ready ? html`<span class="chip bad">上網搜尋需要 Gemini 的 API key</span> <a onClick=${() => go('settings')}>到設定</a>` : ''}</span>`}
+              ${out && (out.ready || !src.web) ? `約 ${n0(out.est_tokens)} tokens` + (src.web ? `（${out.via === 'cli' ? '透過 Gemini CLI' : 'Gemini API'}${out.model ? '，' + out.model : ''}）。` : '。') : ''}
+              ${src.web && out && out.via === 'cli' ? html`<span class="small faint">命令列工具每個題材要一兩分鐘，也比 API 多花很多 token。</span>` : ''}
+              ${src.web && out && !out.ready ? html`<span class="chip bad">上網搜尋需要 Gemini：API key 或 Gemini CLI</span> <a onClick=${() => go('settings')}>到設定</a>` : ''}</span>`}
       </div>
     </div>
 

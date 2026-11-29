@@ -110,6 +110,10 @@ assert all(open(f, "rb").read(2) == b"\xff\xd8" for f in named)  # every photo n
 record(tool="gemini", argv=argv, prompt=prompt, files=named, cwd=os.getcwd(), api_key_visible="GEMINI_API_KEY" in os.environ)
 if mode == "error":
     print(json.dumps({"error": {"type": "Error", "message": "Please set an Auth method", "code": 41}})); sys.exit(41)
+if "JSON Schema：" not in prompt:  # a web search: prose comes back, with the addresses the tool found
+    print(json.dumps({"session_id": "s", "response": "" if mode == "empty" else "1. Falls at dawn - https://contest.example.org/winners/falls\nThe judge said: silky water.",
+        "stats": {"models": {"gemini-3.8-flash": {"tokens": {"prompt": 52000, "candidates": 700, "thoughts": 900}}}, "tools": {"totalCalls": 3}}}))
+    sys.exit(0)
 schema = json.loads(prompt[prompt.index("JSON Schema：") + len("JSON Schema："):])
 ids = [int(x) for x in re.findall(r"照片編號 (\d+)", prompt)]
 data = fake(schema, ids)
@@ -259,6 +263,23 @@ def test_codex_cli_attaches_images(tools, monkeypatch):
     monkeypatch.setenv("FAKE_MODE", "error")
     with pytest.raises(CloudError, match="codex login"):
         p.generate(system="s", parts=["x"], schema=SCHEMA)
+
+
+def test_gemini_cli_can_search_the_web(tools, monkeypatch):
+    p = cli_mod.GeminiCLIProvider(model="gemini-3.8-flash", path=tools.gemini)
+    text, res = p.search("Find pieces about photographs of this subject: waterfall forest.")
+    assert "https://contest.example.org/winners/falls" in text and (res.input_tokens, res.output_tokens, res.images) == (52000, 1600, 0)
+    call = tools.calls()[-1]
+    a = call["argv"]
+    assert a[a.index("--approval-mode") + 1] == "plan" and a[a.index("-o") + 1] == "json" and "--yolo" not in a  # read-only: it may search, not change things
+    assert "waterfall forest" in call["prompt"] and "at most 3 searches" in call["prompt"] and call["files"] == []
+    assert "photosift-" in call["cwd"] and not os.path.exists(call["cwd"])  # an empty folder of its own, gone afterwards
+    monkeypatch.setenv("FAKE_MODE", "empty")
+    with pytest.raises(CloudError, match="沒有找到任何東西"):
+        p.search("x")
+    monkeypatch.setenv("FAKE_MODE", "error")
+    with pytest.raises(CloudError, match="Please set an Auth method"):
+        p.search("x")
 
 
 def test_gemini_cli_names_photos_in_the_prompt(tools, monkeypatch):

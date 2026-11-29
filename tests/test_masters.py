@@ -162,7 +162,8 @@ def test_web_search_needs_a_key_and_commons_does_not(analysed, fakes, web, monke
     ctx, _ = analysed
     _, prov = fakes
     monkeypatch.delenv("GEMINI_API_KEY")
-    with pytest.raises(CloudError, match="Gemini 的 API key"):
+    assert masters.searcher(ctx) is None and masters.outgoing(ctx, [{"zh": "水", "en": "water"}])["via"] is None
+    with pytest.raises(CloudError, match="API key，或安裝 Gemini CLI"):
         masters.find(ctx, [{"zh": "水", "en": "water"}])
     res = masters.find(ctx, [{"zh": "水", "en": "water"}], web=False)
     assert res["images"] == 2 and res["tokens"] == 0 and prov.calls == []  # free, and nothing went to any model
@@ -174,6 +175,57 @@ def test_web_search_needs_a_key_and_commons_does_not(analysed, fakes, web, monke
     done = masters.study(ctx)
     assert done["works"] == 1 and done["viewed"] == 1 and done["added"] == 2 and prov.calls == []
     assert len(masters.listing(ctx)["kept"][0]["lessons"]) == 2 and len(seminar.knowledge(ctx)["rules"]) == 2
+
+
+def test_the_search_goes_through_whichever_gemini_is_set_up(analysed, fakes, web, monkeypatch):
+    ctx, _ = analysed
+    _, prov = fakes
+    from photosift.cloud import cli as cli_mod
+
+    theme = [{"zh": "水", "en": "water"}]
+    api = masters.outgoing(ctx, theme)
+    assert masters.searcher(ctx)["access"] == "api" and api["via"] == "api" and api["ready"]  # a key is stored
+    monkeypatch.setattr(cli_mod, "find_cli", lambda tool, override="": "/opt/homebrew/bin/gemini" if tool == "gemini" else None)
+    ctx.settings.cloud.access["gemini"] = "cli"
+    assert masters.searcher(ctx)["access"] == "cli"  # Settings says the command-line tool, so that is what searches
+    monkeypatch.delenv("GEMINI_API_KEY")
+    ctx.settings.cloud.access["gemini"] = "api"
+    out = masters.outgoing(ctx, theme)
+    assert out["via"] == "cli" and out["ready"] and out["est_tokens"] > api["est_tokens"]  # no key, but the tool is there; and it costs more
+    res = masters.find(ctx, theme, commons=False)
+    assert res["links"] == 2 and [c["props"] for c in prov.calls] == [["search"], ["items"]]
+    ctx.settings.cloud.access["gemini"] = "agy"  # the subscription tool is not used for searching
+    assert masters.searcher(ctx)["access"] == "cli"
+    monkeypatch.setattr(cli_mod, "find_cli", lambda tool, override="": "/opt/homebrew/bin/agy" if tool == "agy" else None)
+    assert masters.searcher(ctx) is None and not masters.outgoing(ctx, theme)["ready"]
+
+
+def test_forwarding_links_are_followed_or_left_out(analysed, fakes, web, monkeypatch):
+    ctx, _ = analysed
+    _, prov = fakes
+    fwd = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
+    leads = {fwd + "AAA_1-x==": "https://contest.example.org/winners/falls", fwd + "BBB2": None}
+    monkeypatch.setattr(masters, "where_it_leads", lambda link: leads[link])
+    text, lost = masters.settle(f"1. Falls {fwd}AAA_1-x== good.\n2. Mist: {fwd}BBB2\n3. again {fwd}AAA_1-x==")
+    assert lost == 1 and text.count("https://contest.example.org/winners/falls") == 2 and "vertexaisearch" not in text and masters.NO_ADDRESS in text
+
+    # the command-line tool's search hands back forwarding links: what is kept is the page itself, never the link
+    prov.search = lambda prompt, max_tokens=6000: (
+        f"1. Night Market - {fwd}AAA_1-x== judges praised the light.\n2. A talk: {fwd}BBB2", type("R", (), {"input_tokens": 9, "output_tokens": 1, "model": "m", "seconds": 0.1, "images": 0, "data": {}})())
+    seen = {}
+    real = prov.generate
+
+    def digest(**k):
+        seen["text"] = k["parts"][0]
+        return type("R", (), {"input_tokens": 5, "output_tokens": 5, "model": "m", "seconds": 0.1, "images": 0, "data": {"items": [
+            {"ref": "B1", "url": "https://contest.example.org/winners/falls", "title": "Night Market", "lessons": []},
+            {"ref": "B1", "url": fwd + "BBB2", "title": "A talk", "lessons": []}]}})()
+
+    prov.generate = digest
+    res = masters.find(ctx, [{"zh": "水", "en": "water"}], commons=False)
+    prov.generate = real
+    assert res["links"] == 1 and res["unfollowed"] == 1 and "暫時轉址" in " ".join(res["notes"]) and "vertexaisearch" not in seen["text"]
+    assert [c["url"] for c in masters.listing(ctx)["candidates"]] == ["https://contest.example.org/winners/falls"]
 
 
 def test_any_teacher_can_write_up_what_was_found(analysed, fakes, web, monkeypatch):
