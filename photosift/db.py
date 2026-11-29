@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS contest_scores (
     teacher TEXT, teacher_total REAL,       -- cloud score on the calibration sample
     calibrated REAL,                        -- local score mapped onto the teacher's scale
     final TEXT, final_total REAL, final_rank INTEGER,
+    -- which look of the photo each judge saw (Ctx.look_key): empty or NULL is the untouched photo
+    local_look TEXT, teacher_look TEXT, final_look TEXT,
     PRIMARY KEY (contest_id, photo_id)
 );
 
@@ -192,10 +194,11 @@ CREATE TABLE IF NOT EXISTS knowledge (
     id INTEGER PRIMARY KEY,
     created_at REAL NOT NULL,
     seminar_id INTEGER,
-    rules TEXT NOT NULL,        -- json: a short list of principles
+    rules TEXT NOT NULL,        -- json: the whole library at this version, [{id, text, when, when_en, from, at, pin}]
     reflection TEXT,
-    source TEXT,                -- seminar | teacher | user | restored
-    active INTEGER NOT NULL DEFAULT 0
+    source TEXT,                -- seminar | teacher | user
+    active INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'judge'   -- judge | retouch: one library for each skill
 );
 
 CREATE TABLE IF NOT EXISTS cloud_calls (
@@ -228,7 +231,8 @@ MIGRATIONS = {
         "heading": "REAL",                        # compass direction the camera pointed, degrees from north
         "tilt": "REAL",                           # measured lean of the horizon in degrees; NULL until measured
     },
-    "contest_scores": {"triage": "TEXT"},         # json: what the external model said on the contact sheet
+    "knowledge": {"kind": "TEXT NOT NULL DEFAULT 'judge'"},
+    "contest_scores": {"triage": "TEXT", "local_look": "TEXT", "teacher_look": "TEXT", "final_look": "TEXT"},         # json: what the external model said on the contact sheet
     "contests": {"submission": "TEXT"},           # json: packaging settings and a log of packages built
     "cloud_calls": {"photos": "INTEGER NOT NULL DEFAULT 0"},  # photos shown, counting each tile of a contact sheet
 }

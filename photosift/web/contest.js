@@ -310,7 +310,8 @@ function Result({ r, i, names, pick, why, entered, onToggle, onOpen, onEdit }) {
       <div class="row gap-s wrap">
         ${onToggle && html`<button class="btn sm ${entered ? 'on' : ''}" onClick=${onToggle}>${entered ? html`<${Icon} name="check" size=${13} /> 已在投稿名單` : '加入投稿'}</button>`}
         <button class="btn sm" onClick=${onEdit}><${Icon} name="edit" size=${13} /> ${r.edited ? '繼續後製' : '後製'}</button>
-        ${r.edited ? html`<span class="chip local">已修圖，匯出時會多一份修圖後的版本</span>` : f ? html`<span class="small faint">外部評審的調整建議已經準備好，開啟後按「套用」</span>` : ''}</div>
+        ${r.stale ? html`<span class="chip bad" title="重新執行地端評審或決選，就會用現在的樣子重評">評分後又修過，分數是修改前的</span>` : ''}
+        ${r.edited ? html`<span class="chip local">已修圖，評審看到的和匯出的都是修圖後的版本</span>` : f ? html`<span class="small faint">外部評審的調整建議已經準備好，開啟後按「套用」</span>` : ''}</div>
       ${!f && r.teacher && html`<p class="small">${r.teacher.comment}</p>`}
       ${!f && r.local && html`<p class="small muted">${r.local.reason}</p>`}
       <div style="max-width:420px"><${Bars} kind=${kind} rows=${Object.entries(scores).map(([k, v]) => [names[k] || k, v])} /></div>

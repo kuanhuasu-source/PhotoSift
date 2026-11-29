@@ -128,7 +128,7 @@ function Work({ w, x, last, local, asking, reserves, onPatch, onArrange, onAsk, 
         <button class="btn ghost sm" title="往後移" disabled=${last} onClick=${() => onArrange({ by: 1 })} style="transform:rotate(180deg)"><${Icon} name="up" size=${13} /></button>
       </div></div>
     <div class="stack gap-s">
-      <img loading="lazy" src=${w.use_edit ? `/api/edit/${w.photo_id}/render?r=saved&px=1024` : thumb(w.photo_id)} alt="" onClick=${onOpen} />
+      <img loading="lazy" src=${w.use_edit ? `/api/edit/${w.photo_id}/render?r=saved&px=1024` : thumb(w.photo_id, true)} alt="" onClick=${onOpen} />
       <div class="row wrap gap-s"><${PrintChip} p=${w.print} />
         <button class="btn sm" onClick=${onEdit}><${Icon} name="edit" size=${13} /> ${w.edited ? '繼續後製' : '後製與裁切'}</button></div>
       ${w.edited && html`<div class="seg"><button class=${w.use_edit ? '' : 'on'} onClick=${() => onPatch({ use_edit: false })}>展原圖</button>

@@ -127,7 +127,7 @@ def set_entries(ctx: Ctx, cid: int, photo_ids: list[int]) -> None:
             else:
                 c.execute(
                     "INSERT INTO submissions(contest_id, photo_id, position, title, use_edit, updated_at) VALUES (?,?,?,?,?,?)",
-                    (cid, pid, pos, titles.get(pid, ""), 1 if pid in edited else 0, time.time()),
+                    (cid, pid, pos, titles.get(pid, ""), 1, time.time()),  # the edited version, whenever there is one
                 )
 
 
@@ -230,7 +230,7 @@ def ask_background(ctx: Ctx, cid: int, pid: int) -> list[dict]:
         "- question：一句話\n- options：3 個可能的回答，每個 20 字以內，要是從畫面看來合理的不同答案"
     )
     d = vlm.chat_json("你是協助攝影師整理創作想法的編輯。只輸出 JSON，用繁體中文。", user,
-                      [ctx.preview_bytes(pid, ctx.settings.local.image_px)], QUESTION_SCHEMA, max_tokens=600)  # fmt: skip
+                      [ctx.look_bytes(pid, ctx.settings.local.image_px)], QUESTION_SCHEMA, max_tokens=600)  # fmt: skip
     before = ctx.db.val("SELECT questions FROM submissions WHERE contest_id=? AND photo_id=?", (cid, pid))
     old = {q["q"]: q.get("a", "") for q in (json.loads(before) if before else [])}  # keep answers to repeated questions
     out = []

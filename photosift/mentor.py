@@ -487,7 +487,7 @@ def advise(ctx: Ctx, pid: int) -> dict:
     vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
     from . import seminar  # imported here: seminar builds on contest, which this module's callers also load
 
-    d = vlm.chat_json(ADVICE_SYSTEM + seminar.guide(ctx), user, [ctx.preview_bytes(pid, ctx.settings.local.image_px)], ADVICE_SCHEMA, max_tokens=900)
+    d = vlm.chat_json(ADVICE_SYSTEM + seminar.guide(ctx, pid), user, [ctx.preview_bytes(pid, ctx.settings.local.image_px)], ADVICE_SCHEMA, max_tokens=900)
     advice = {
         "intent": str(d.get("intent", "")).strip()[:200],
         "works": str(d.get("works", "")).strip()[:200],

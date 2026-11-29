@@ -319,7 +319,7 @@ KIND_ZH = {"look": "畫面風格相近", "place": "同一個地方", "idea": "�
 def _sheet(ctx: Ctx, ids: list[int], numbers: list[int], cols: int = 4, cell: int = 384) -> bytes:
     tiles = []
     for pid in ids:
-        with Image.open(ctx.thumb_path(pid)) as im:
+        with Image.open(ctx.look_thumb(pid)) as im:
             tiles.append(im.convert("RGB"))
     return imaging.jpeg_bytes(editing.contact_sheet(tiles, numbers, cols=cols, cell=cell), 85)
 
@@ -829,7 +829,7 @@ def ask_background(ctx: Ctx, xid: int, pid: int) -> list[dict]:
         "- question：一句話\n- options：3 個可能的回答，每個 20 字以內，要是從畫面看來合理的不同答案"
     )
     d = vlm.chat_json("你是協助攝影師整理創作想法的編輯。只輸出 JSON，用繁體中文。", user,
-                      [ctx.preview_bytes(pid, ctx.settings.local.image_px)], submission.QUESTION_SCHEMA, max_tokens=600)  # fmt: skip
+                      [ctx.look_bytes(pid, ctx.settings.local.image_px)], submission.QUESTION_SCHEMA, max_tokens=600)  # fmt: skip
     before = ctx.db.val("SELECT questions FROM exhibition_works WHERE exhibition_id=? AND photo_id=?", (xid, pid))
     old = {q["q"]: q.get("a", "") for q in (json.loads(before) if before else [])}
     out = []

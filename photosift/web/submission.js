@@ -15,7 +15,7 @@ function Entry({ e, i, last, spec, local, asking, onPatch, onAsk, onMove, onRemo
   useEffect(() => { setDesc(e.description || ''); }, [e.description]);
   const answer = (ix, a) => onPatch({ questions: e.questions.map((q, k) => (k === ix ? { ...q, a } : q)) });
   const waiting = e.status === 'draft' || e.status === 'sent';
-  const src = e.use_edit ? `/api/edit/${e.photo_id}/render?r=saved&px=1024` : thumb(e.photo_id);
+  const src = e.use_edit ? `/api/edit/${e.photo_id}/render?r=saved&px=1024` : thumb(e.photo_id, true);
 
   return html`<div class="entry">
     <div class="no">${i + 1}

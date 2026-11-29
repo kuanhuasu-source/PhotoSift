@@ -471,6 +471,11 @@ img.posterprev { display: block; max-width: 100%; max-height: 68vh; margin: 0 au
 ol.rules { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 5px; line-height: 1.55; }
 ol.rules li::marker { color: var(--local); font-weight: 650; }
 ol.rules.small { font-size: 12.5px; color: var(--muted); }
+ol.rules li.spare { opacity: .55; }
+ol.rules .tools { margin-left: 10px; font-size: 12px; white-space: nowrap; opacity: 0; transition: opacity .12s; }
+ol.rules li:hover .tools { opacity: 1; }
+ol.rules .tools a { margin-right: 10px; }
+.notebook h4 { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 2px 0 6px; }
 .version { border-top: 1px solid var(--line); padding-top: 8px; }
 .scroll-x { overflow-x: auto; }
 table.compare th, table.compare td, table.scores th, table.scores td { white-space: nowrap; padding-right: 16px; }

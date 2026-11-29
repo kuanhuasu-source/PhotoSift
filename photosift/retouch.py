@@ -280,6 +280,10 @@ def load(ctx: Ctx, pid: int) -> dict:
 
 def save_recipe(ctx: Ctx, pid: int, recipe: dict) -> dict:
     r = editing.clean(recipe)
+    if r and not load(ctx, pid)["recipe"]:
+        # The first edit of this photo. A contest entry made before it existed was set to the original only
+        # because there was nothing else; from now on it means the edited version, unless the user says otherwise.
+        ctx.db.run("UPDATE submissions SET use_edit=1 WHERE photo_id=?", (pid,))
     ctx.db.run(
         "INSERT INTO edits(photo_id, recipe, updated_at) VALUES (?,?,?) "
         "ON CONFLICT(photo_id) DO UPDATE SET recipe=excluded.recipe, updated_at=excluded.updated_at",
@@ -387,12 +391,38 @@ def review_cloud(ctx: Ctx, pid: int, recipe: dict) -> dict:
     }
 
 
+def compose(current: dict, more: dict) -> dict:
+    """An edit made to an already edited photo, as one recipe from the untouched original."""
+    out = dict(current or {})
+    for k in LIMITS:
+        if k in more or k in out:
+            out[k] = out.get(k, 0) + more.get(k, 0)
+    if more.get("bw"):
+        out["bw"] = True
+    if "rotate" in more:
+        out["rotate"] = out.get("rotate", 0) + more["rotate"]
+    if "crop" in more:  # the second crop is of what the first one kept
+        a, b = out.get("crop") or {"left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0}, more["crop"]
+        w, h = a["right"] - a["left"], a["bottom"] - a["top"]
+        out["crop"] = {"left": a["left"] + b["left"] * w, "right": a["left"] + b["right"] * w,
+                       "top": a["top"] + b["top"] * h, "bottom": a["top"] + b["bottom"] * h}  # fmt: skip
+    return capped(out)
+
+
 def store_cloud_adjust(ctx: Ctx, pid: int, adjust: dict, summary: str, model: str) -> dict | None:
-    """Keeps the finals jury's edit for a photo so it is waiting in the editor."""
+    """Keeps the finals jury's edit for a photo so it is waiting in the editor.
+
+    The jury saw the photo as it looks now. If that already had an edit, its suggestion is a further
+    step from there, so it is folded into the edit already made.
+    """
     if not isinstance(adjust, dict):
         return None
+    current = load(ctx, pid)["recipe"]
     base = base_image(ctx, pid)
-    recipe = intents_to_recipe(adjust, photo_stats(ctx, pid, base))
+    shown = editing.render(base, current) if current else base
+    recipe = intents_to_recipe(adjust, photo_stats(ctx, pid, shown))
+    if current:
+        recipe = compose(current, recipe)
     out = {"source": "cloud", "model": model, "summary": summary[:300], "steps": [], "recipe": recipe, "reviews": [], "at": time.time()}
     store_suggestion(ctx, pid, "cloud", out)
     return out

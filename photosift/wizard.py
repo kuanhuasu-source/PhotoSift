@@ -320,7 +320,7 @@ INSIGHT_SCHEMA = {
 
 
 def _sheet(ctx: Ctx, ids: list[int]) -> bytes:
-    tiles = [Image.open(ctx.thumb_path(pid)) for pid in ids[:8]]
+    tiles = [Image.open(ctx.look_thumb(pid)) for pid in ids[:8]]
     return imaging.jpeg_bytes(editing.contact_sheet(tiles, list(range(1, len(tiles) + 1)), cols=4, cell=320), 85)
 
 

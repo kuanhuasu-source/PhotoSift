@@ -527,13 +527,13 @@ def _anchors(ctx: Ctx, cid: int) -> str:
     )
 
 
-def local_prompt(c: dict, ctx: Ctx | None = None) -> tuple[str, str]:
+def local_prompt(c: dict, ctx: Ctx | None = None, pid: int | None = None) -> tuple[str, str]:
     rubric, b = c["rubric"], c["brief"]
     system = rubric["judge_brief"] + "\n只輸出 JSON，用繁體中文。"
     if ctx is not None:  # what it has learned in seminars, about photographs in general; this contest's own notes follow
         from . import seminar
 
-        system += seminar.guide(ctx)
+        system += seminar.guide(ctx, pid)
     notes = (c.get("calibration") or {}).get("notes")
     if notes:
         system += f"\n\n資深評審看過你之前的評分後給的提醒，請照著修正：\n{notes}"
@@ -561,11 +561,12 @@ def score_local(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancel
     pool = [d["id"] for d in ranked]
     done_ids = set()
     if not rescore:
-        done_ids = {r[0] for r in ctx.db.all(
-            "SELECT photo_id FROM contest_scores WHERE contest_id=? AND local IS NOT NULL", (cid,))}  # fmt: skip
+        # A photo edited since it was judged is judged again: the score should be for what it looks like now.
+        done_ids = {r["photo_id"] for r in ctx.db.all(
+            "SELECT photo_id, local_look FROM contest_scores WHERE contest_id=? AND local IS NOT NULL", (cid,))
+            if (r["local_look"] or "") == ctx.look_key(r["photo_id"])}  # fmt: skip
     todo = [pid for pid in pool if pid not in done_ids]
     vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
-    system, user = local_prompt(c, ctx)
     schema = _score_schema(rubric, {"reason": {"type": "string"}})
     px = ctx.settings.local.image_px
     n, failed, t0 = 0, 0, time.time()
@@ -573,8 +574,9 @@ def score_local(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancel
     for pid in todo:
         if cancelled():
             break
+        system, user = local_prompt(c, ctx, pid)  # per photo: the notebook's rules are chosen for the photo in hand
         try:
-            d = vlm.chat_json(system, user, [ctx.preview_bytes(pid, px)], schema, max_tokens=400)
+            d = vlm.chat_json(system, user, [ctx.look_bytes(pid, px)], schema, max_tokens=400)
         except local_vlm.LocalModelError:
             failed += 1
             if failed >= 5 and n == 0:
@@ -588,9 +590,10 @@ def score_local(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancel
                # why this photo was a candidate at all: which reading of the theme it matched, and how well
                "theme": why[pid]["theme"], "probe": why[pid]["probe"], "pref": why[pid]["pref"]}  # fmt: skip
         ctx.db.run(
-            "INSERT INTO contest_scores(contest_id, photo_id, local, local_total) VALUES (?,?,?,?) "
-            "ON CONFLICT(contest_id, photo_id) DO UPDATE SET local=excluded.local, local_total=excluded.local_total",
-            (cid, pid, json.dumps(rec, ensure_ascii=False), weighted_total(rubric, scores)),
+            "INSERT INTO contest_scores(contest_id, photo_id, local, local_total, local_look) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(contest_id, photo_id) DO UPDATE SET local=excluded.local, local_total=excluded.local_total, "
+            "local_look=excluded.local_look",
+            (cid, pid, json.dumps(rec, ensure_ascii=False), weighted_total(rubric, scores), ctx.look_key(pid)),
         )
         n += 1
         per = (time.time() - t0) / n
@@ -658,7 +661,7 @@ def _photo_parts(ctx: Ctx, ids: list[int]) -> list:
     parts = []
     px = ctx.settings.cloud.image_px
     for pid in ids:
-        parts += [f"照片編號 {pid}：", Img(ctx.preview_bytes(pid, px))]
+        parts += [f"照片編號 {pid}：", Img(ctx.look_bytes(pid, px))]
     return parts
 
 
@@ -807,8 +810,8 @@ def calibrate(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelle
                 continue
             rec, total = _critique(ctx, rubric, ph, res.model)
             ctx.db.run(
-                "UPDATE contest_scores SET teacher=?, teacher_total=? WHERE contest_id=? AND photo_id=?",
-                (json.dumps(rec, ensure_ascii=False), total, cid, ph["id"]),
+                "UPDATE contest_scores SET teacher=?, teacher_total=?, teacher_look=? WHERE contest_id=? AND photo_id=?",
+                (json.dumps(rec, ensure_ascii=False), total, ctx.look_key(ph["id"]), cid, ph["id"]),
             )
             got += 1
         progress(got, len(sample), f"外部評審校準（{prov.name}）")
@@ -981,7 +984,7 @@ def _triage(ctx: Ctx, c: dict, ids: list[int], prov, cancelled: Cancelled) -> No
     ]
     for k in range(0, len(ids), SHEET_TILES):
         chunk = ids[k : k + SHEET_TILES]
-        tiles = [Image.open(ctx.thumb_path(pid)) for pid in chunk]
+        tiles = [Image.open(ctx.look_thumb(pid)) for pid in chunk]
         sheet = editing.contact_sheet(tiles, [number[pid] for pid in chunk])
         parts += [f"總表 {k // SHEET_TILES + 1}：", Img(imaging.jpeg_bytes(sheet, 85))]
         cards = [local_vlm.card(info[pid], "初審 %.0f 分" % info[pid]["score"]) for pid in chunk]
@@ -1064,13 +1067,15 @@ def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: 
     ids = finalists(ctx, cid)
 
     # A photo the external model already critiqued during calibration is not uploaded a second time.
+    # Unless it has been edited since: then what was critiqued is no longer what would be entered.
     seen = {r["photo_id"]: (json.loads(r["teacher"]), r["teacher_total"]) for r in ctx.db.all(
-        "SELECT photo_id, teacher, teacher_total FROM contest_scores WHERE contest_id=? AND teacher IS NOT NULL", (cid,))}  # fmt: skip
+        "SELECT photo_id, teacher, teacher_total, teacher_look FROM contest_scores WHERE contest_id=? AND teacher IS NOT NULL", (cid,))
+        if (r["teacher_look"] or "") == ctx.look_key(r["photo_id"])}  # fmt: skip
     reused = [pid for pid in ids if pid in seen and "strengths" in seen[pid][0]]
     for pid in reused:
         rec, total = seen[pid]
-        ctx.db.run("UPDATE contest_scores SET final=?, final_total=? WHERE contest_id=? AND photo_id=?",
-                   (json.dumps(rec, ensure_ascii=False), total, cid, pid))  # fmt: skip
+        ctx.db.run("UPDATE contest_scores SET final=?, final_total=?, final_look=? WHERE contest_id=? AND photo_id=?",
+                   (json.dumps(rec, ensure_ascii=False), total, ctx.look_key(pid), cid, pid))  # fmt: skip
     todo = [pid for pid in ids if pid not in set(reused)]
 
     schema = _critique_schema(rubric)
@@ -1094,8 +1099,8 @@ def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: 
                 continue
             rec, total = _critique(ctx, rubric, ph, res.model)
             ctx.db.run(
-                "UPDATE contest_scores SET final=?, final_total=? WHERE contest_id=? AND photo_id=?",
-                (json.dumps(rec, ensure_ascii=False), total, cid, ph["id"]),
+                "UPDATE contest_scores SET final=?, final_total=?, final_look=? WHERE contest_id=? AND photo_id=?",
+                (json.dumps(rec, ensure_ascii=False), total, ctx.look_key(ph["id"]), cid, ph["id"]),
             )
         done += len(batch)
         progress(done, total_steps, f"外部評審決選（{prov.name}）")
@@ -1209,5 +1214,7 @@ def results(ctx: Ctx, cid: int, limit: int = 300) -> list[dict]:
         d = dict(r)
         for k in ("local", "teacher", "final", "triage"):
             d[k] = json.loads(d[k]) if d[k] else None
+        # edited since the score shown was given: the score is for an earlier look of the photo
+        d["stale"] = (d["final_look" if d["final"] else "local_look"] or "") != ctx.look_key(d["photo_id"])
         out.append(d)
     return out

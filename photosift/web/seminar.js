@@ -84,36 +84,65 @@ export function Seminar() {
   </div>`;
 }
 
+// A rule as the notebook holds it. Records written before rules carried conditions hold plain sentences.
+const asRule = (r) => (typeof r === 'string' ? { text: r, when: '', when_en: '' } : r);
+
+function RuleText({ r }) {
+  return html`${r.when_en && r.when ? html`<span class="chip">${r.when}</span> ` : ''}${r.text}`;
+}
+
 function Notebook({ o, reload }) {
   const k = o.knowledge;
-  const [edit, setEdit] = useState(null);
-  const save = async (rules) => {
-    try { await api('/seminar/knowledge', { method: 'PUT', body: { rules } }); setEdit(null); reload(); toast('筆記已更新。'); } catch (e) { fail(e); }
+  const rules = k.rules.map(asRule);
+  const inPrompt = new Set(o.in_prompt);
+  const general = rules.filter((r) => !r.when_en);
+  const specific = rules.filter((r) => r.when_en);
+  const [edit, setEdit] = useState(null); // { id, text } for the rule being reworded; id 0 is a new one
+  const save = async (next, msg = '筆記已更新。') => {
+    try { await api('/seminar/knowledge', { method: 'PUT', body: { rules: next } }); setEdit(null); reload(); toast(msg); } catch (e) { fail(e); }
   };
   const restore = async (v) => {
     try { await api(`/seminar/knowledge/${v.id}/restore`, { method: 'POST' }); reload(); toast('已改用這一版。'); } catch (e) { fail(e); }
   };
+  const commit = () => {
+    const text = edit.text.trim();
+    if (!text) return setEdit(null);
+    save(edit.id ? rules.map((r) => (r.id === edit.id ? { ...r, text } : r)) : [...rules, text]);
+  };
+  const row = (r) => html`<li key=${r.id} class=${!r.when_en && !inPrompt.has(r.id) ? 'spare' : ''}>
+    ${edit && edit.id === r.id
+      ? html`<div class="row gap-s"><input type="text" class="grow" maxlength=${o.rule_len} value=${edit.text} onInput=${(e) => setEdit({ ...edit, text: e.target.value })}
+            onKeyDown=${(e) => e.key === 'Enter' && commit()} />
+          <button class="btn primary sm" onClick=${commit}>儲存</button><button class="btn sm" onClick=${() => setEdit(null)}>取消</button></div>`
+      : html`<${RuleText} r=${r} />
+          ${r.pin ? html` <span class="chip local">釘選</span>` : ''}${!r.when_en && !inPrompt.has(r.id) ? html` <span class="chip" title="通用原則超過 ${o.general_in_prompt} 條時，提示裡只放釘選的和最近的">備用</span>` : ''}
+          <span class="tools">
+            ${!r.when_en ? html`<a onClick=${() => save(rules.map((x) => (x.id === r.id ? { ...x, pin: !x.pin } : x)), r.pin ? '已取消釘選。' : '已釘選，它會一直放在提示裡。')}>${r.pin ? '取消釘選' : '釘選'}</a>` : ''}
+            <a onClick=${() => setEdit({ id: r.id, text: r.text })}>改寫</a>
+            <a onClick=${() => save(rules.filter((x) => x.id !== r.id), '已刪除這一條，之前的版本裡還找得到。')}>刪除</a></span>`}
+  </li>`;
   return html`<div class="notebook">
-    <div class="row"><h3 class="grow">地端模型的評審筆記${k.id ? html`　<span class="faint">${SOURCE[k.source] || ''}　${when(k.created_at)}</span>` : ''}</h3>
-      ${edit == null && html`<button class="btn sm" onClick=${() => setEdit(k.rules.join('\n'))}>${k.rules.length ? '編輯' : '自己寫幾條'}</button>`}</div>
-    ${edit != null ? html`
-      <textarea rows=${Math.max(5, edit.split('\n').length + 1)} value=${edit} onInput=${(e) => setEdit(e.target.value)}
-        placeholder="一行一條，例如：主體不明確的照片，整體不超過 5 分" />
-      <div class="row"><button class="btn primary sm" onClick=${() => save(edit.split('\n'))}>儲存</button>
-        <button class="btn sm" onClick=${() => setEdit(null)}>取消</button>
-        <span class="small muted">最多 ${o.max_rules} 條，每條 ${o.rule_len} 個字以內。小模型記得住十條清楚的原則，記不住一整頁。</span></div>`
-    : k.rules.length ? html`
-      <ol class="rules">${k.rules.map((r) => html`<li>${r}</li>`)}</ol>
-      ${k.reflection && html`<p class="small muted">它自己的說法：「${k.reflection}」</p>`}
-      <p class="small faint">這份筆記會放進地端模型的提示：比賽的地端初選、大師模式的單張講評，以及下一場研習的第一輪。大量標註時不會用到，分數才不會前後不一。
-        每場研習後它會帶著新筆記重評一次，結果變差的版本不會自動採用。</p>`
-    : html`<p class="muted">還沒有筆記。開一場研習，地端模型就會寫下第一版。</p>`}
-    ${o.versions.filter((v) => !v.active).length > 0 && edit == null && html`<details>
+    <div class="row"><h3 class="grow">地端模型的評審筆記　${rules.length ? `共 ${rules.length} 條` : ''}
+      ${k.id ? html`　<span class="faint">${SOURCE[k.source] || ''}　${when(k.created_at)}</span>` : ''}</h3>
+      ${!edit && html`<button class="btn sm" onClick=${() => setEdit({ id: 0, text: '' })}>自己加一條</button>`}</div>
+    ${rules.length === 0 && !edit && html`<p class="muted">還沒有筆記。開一場研習，地端模型就會寫下第一批。</p>`}
+    ${general.length > 0 && html`<div><h4>每張照片都適用（${general.length} 條${general.length > o.general_in_prompt ? `，提示裡放其中 ${o.general_in_prompt} 條` : ''}）</h4>
+      <ol class="rules">${general.map(row)}</ol></div>`}
+    ${specific.length > 0 && html`<div><h4>特定照片才適用（${specific.length} 條，每張照片挑符合的，最多 ${o.specific_in_prompt} 條）</h4>
+      <ol class="rules">${specific.map(row)}</ol></div>`}
+    ${edit && edit.id === 0 && html`<div class="row gap-s"><input type="text" class="grow" maxlength=${o.rule_len} value=${edit.text} placeholder="例如：先找出主體；主體一眼看不出來才扣分"
+        onInput=${(e) => setEdit({ ...edit, text: e.target.value })} onKeyDown=${(e) => e.key === 'Enter' && commit()} />
+      <button class="btn primary sm" onClick=${commit}>加入</button><button class="btn sm" onClick=${() => setEdit(null)}>取消</button></div>`}
+    ${rules.length > 0 && html`
+      ${k.reflection && html`<p class="small muted">它最近一次的心得：「${k.reflection}」</p>`}
+      <p class="small faint">${'筆記會一直累積：每場研習只新增幾條、改寫指定的幾條，其餘不動。評審一張照片時，程式會把通用的原則和符合那張照片的特定原則放進地端模型的提示，'
+        + '用在比賽的地端初選、大師模式的單張講評，以及下一場研習的第一輪；大量標註時不會用到，分數才不會前後不一。每場研習後它會帶著新筆記重評一次，變差的那一場不會自動採用。'}</p>`}
+    ${o.versions.filter((v) => !v.active).length > 0 && !edit && html`<details>
       <summary class="small muted" style="cursor:pointer">其他版本（${o.versions.filter((v) => !v.active).length}）</summary>
       <div class="stack gap-s" style="margin-top:8px">${o.versions.filter((v) => !v.active).map((v) => html`<div class="version">
         <div class="row"><span class="small muted grow">${when(v.created_at)}　${SOURCE[v.source] || v.source}　${v.rules.length} 條</span>
           <button class="btn ghost sm" onClick=${() => restore(v)}>改用這一版</button></div>
-        <ol class="rules small">${v.rules.map((r) => html`<li>${r}</li>`)}</ol></div>`)}</div></details>`}
+        <ol class="rules small">${v.rules.map(asRule).map((r) => html`<li><${RuleText} r=${r} /></li>`)}</ol></div>`)}</div></details>`}
   </div>`;
 }
 
@@ -130,7 +159,10 @@ function Session({ sid, index, activeId, reload }) {
   };
   const inUse = activeId === s.knowledge_after; // this seminar's notebook is the one the model is using now
   const canAdopt = !inUse && (activeId || null) === (s.knowledge_before || null); // nothing has changed since this seminar
-  const added = s.rules_after.filter((r) => !s.rules_before.includes(r));
+  const before = (s.rules_before || []).map(asRule);
+  const after = (s.rules_after || []).map(asRule);
+  const added = (s.added || after.filter((r) => !before.some((x) => x.text === r.text))).map(asRule);
+  const revised = s.revised || [];
   const rt = s.retest;
 
   return html`<div class="stack" style="gap:18px">
@@ -172,20 +204,24 @@ function Session({ sid, index, activeId, reload }) {
     <div class="card stack">
       <h2>地端模型讀完之後</h2>
       ${s.written_by === 'local'
-        ? html`${s.reflection && html`<p>「${s.reflection}」</p>`}
-            <p class="small muted">它把筆記從 ${s.rules_before.length} 條改寫成 ${s.rules_after.length} 條，其中 ${added.length} 條是新的或改寫過的。</p>`
-        : html`<div class="note">地端模型這次沒有寫出可用的筆記，所以直接採用了評審建議的原則，接在原有的筆記前面。</div>`}
-      <ol class="rules">${s.rules_after.map((r) => html`<li class=${added.includes(r) ? 'new' : ''}>${r}${added.includes(r) ? html` <span class="chip local">新</span>` : ''}</li>`)}</ol>
+        ? html`${s.reflection && html`<p>「${s.reflection}」</p>`}`
+        : html`<div class="note">地端模型這次沒有寫出可用的筆記，所以直接記下了評審建議的原則。</div>`}
+      <p class="small muted">這場在筆記裡新增了 ${added.length} 條${revised.length ? `、改寫了 ${revised.length} 條` : ''}；原有的 ${before.length - revised.length} 條沒有動。</p>
+      ${added.length > 0 && html`<ol class="rules">${added.map((r) => html`<li><${RuleText} r=${r} /> <span class="chip local">新</span></li>`)}</ol>`}
+      ${revised.map((r) => html`<p class="small"><span class="muted">改寫：</span><s class="faint">${r.before}</s>　→　${r.after}</p>`)}
+      ${s.first_try && html`<div class="note">${`第一次複習時，它帶著剛加的原則評得${s.first_try.retest.after.bias.overall > 0 ? '偏高' : '偏低'} ${Math.abs(s.first_try.retest.after.bias.overall).toFixed(1)} 分、`
+        + `排序一致度 ${rank(s.first_try.retest.before.rank)} → ${rank(s.first_try.retest.after.rank)}，所以程式把這個結果告訴它，請它自己把那幾條改得有界線一點。上面是改過的版本，原本寫的是：`}
+        <ul class="plain small">${s.first_try.added.map((r) => html`<li>${r.text}</li>`)}</ul></div>`}
       ${rt && html`<div class="note ${rt.verdict === 'worse' ? 'bad' : 'local'}">
         <b>複習：帶著新筆記獨自重評同一批照片，${VERDICT[rt.verdict][0]}。</b>
         和評審團第二輪的結論相比，排序一致度 ${rank(rt.before.rank)} → ${rank(rt.after.rank)}，平均分差 ${gap(rt.before.gap)} → ${gap(rt.after.gap)}${
           rt.after.bias && Math.abs(rt.after.bias.overall) >= 0.5 ? `，整體分數平均${rt.after.bias.overall > 0 ? '偏高' : '偏低'} ${Math.abs(rt.after.bias.overall).toFixed(1)} 分` : ''}。
         <span class="muted">這批照片它才剛討論過，所以這只能看出筆記有沒有把它帶往對的方向；真正的考試是下一場研習的獨自評分。</span></div>`}
       ${!rt && html`<p class="small faint">這場沒有完成複習（地端模型中途沒有回應），所以新筆記直接採用了。</p>`}
-      ${!s.adopted && html`<div class="note bad"><b>這一版筆記沒有採用。</b>
-        帶著它重評反而離評審團更遠，所以地端模型繼續用這場之前的筆記；這一版留在上方筆記的「其他版本」裡。
-        ${canAdopt ? html`<div style="margin-top:8px"><button class="btn sm" onClick=${() => use(s.knowledge_after, '已改用這一版筆記。')}>還是採用這一版</button></div>` : ''}</div>`}
-      ${s.adopted && inUse && html`<div><button class="btn ghost sm" onClick=${() => use(s.knowledge_before, '已回到這場研習之前的筆記。')}>不要這一版，回到這場之前的筆記</button></div>`}
+      ${!s.adopted && html`<div class="note bad"><b>這一場新增的筆記沒有採用。</b>
+        ${s.first_try ? '它自己修正過一次之後，' : ''}帶著它重評還是離評審團更遠，所以地端模型繼續用這場之前的筆記；這一場的版本留在上方筆記的「其他版本」裡。
+        ${canAdopt ? html`<div style="margin-top:8px"><button class="btn sm" onClick=${() => use(s.knowledge_after, '已採用這一場新增的筆記。')}>還是採用</button></div>` : ''}</div>`}
+      ${s.adopted && inUse && html`<div><button class="btn ghost sm" onClick=${() => use(s.knowledge_before, '已回到這場研習之前的筆記。')}>不要這一場新增的，回到之前的筆記</button></div>`}
     </div>
 
     <div class="card stack">

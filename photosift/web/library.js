@@ -11,12 +11,12 @@ export function Tile({ p, onClick, showScore = true }) {
   const score = p.vlm_score != null ? p.vlm_score : p.prefilter;
   const cls = [p.flag === 'reject' ? 'rejected' : '', !p.is_best && p.flag !== 'pick' ? 'dim' : ''].join(' ');
   return html`<div class="tile ${cls}" style=${`--ar:${ar}`} onClick=${onClick} title=${p.filename}>
-    <img loading="lazy" src=${thumb(p.id)} alt="" />
+    <img loading="lazy" src=${thumb(p.id, false, p.edit_at)} alt="" />
     <div class="ov t">
       ${p.flag === 'pick' && html`<span class="badge pick">挑選</span>`}
       ${p.flag === 'reject' && html`<span class="badge rej">淘汰</span>`}
       ${p.rating > 0 && html`<span class="badge" style="color:var(--accent)">${'★'.repeat(p.rating)}</span>`}
-      ${p.edited ? html`<span class="badge" title="這張照片有修圖">已修</span>` : ''}
+      ${p.edited ? html`<span class="badge" title="這張照片有後製，這裡看到的是後製後的樣子">已修</span>` : ''}
       ${(p.flags || []).map((f) => html`<span class="badge flaw">${FLAW[f] || f}</span>`)}
       ${p.error && html`<span class="badge flaw">無法讀取</span>`}
       <span class="grow"></span>
@@ -180,6 +180,7 @@ export function PhotoViewer({ ids, index, onClose, onPatch, startMode = 'info', 
   const [mode, setMode] = useState(startMode); // info | edit | mentor
   const [recipe, setRecipe] = useState(null);
   const [original, setOriginal] = useState(false); // hold to compare with the untouched photo
+  const [saves, setSaves] = useState(0); // goes up when an edit is saved, so the picture is fetched again
   const id = ids[i];
   const rendered = useRendered(id, recipe, mode === 'edit');
 
@@ -229,9 +230,10 @@ export function PhotoViewer({ ids, index, onClose, onPatch, startMode = 'info', 
   return html`<div class="overlay">
     <div class="viewer">
       <div class="stage" onClick=${(e) => e.target === e.currentTarget && onClose()}>
-        <img key=${id} src=${mode === 'edit' && rendered && !original ? rendered : `/api/preview/${id}?px=1600`} alt="" />
-        ${mode === 'edit' && html`<button class="hold" onMouseDown=${() => setOriginal(true)} onMouseUp=${() => setOriginal(false)}
-          onMouseLeave=${() => setOriginal(false)}>${original ? '原圖' : '按住看原圖'}</button>`}
+        <img key=${id} src=${original ? `/api/preview/${id}?px=1600&original=1`
+          : mode === 'edit' && rendered ? rendered : `/api/preview/${id}?px=1600&v=${saves}`} alt="" />
+        ${(mode === 'edit' || (p && p.edited)) && html`<button class="hold" onMouseDown=${() => setOriginal(true)} onMouseUp=${() => setOriginal(false)}
+          onMouseLeave=${() => setOriginal(false)}>${original ? '原圖' : mode === 'edit' ? '按住看原圖' : '已後製，按住看原圖'}</button>`}
         ${i > 0 && html`<button class="arrow l" onClick=${() => setI(i - 1)}><${Icon} name="left" size=${22} /></button>`}
         ${i < ids.length - 1 && html`<button class="arrow r" onClick=${() => setI(i + 1)}><${Icon} name="right" size=${22} /></button>`}
       </div>
@@ -254,7 +256,7 @@ export function PhotoViewer({ ids, index, onClose, onPatch, startMode = 'info', 
         </div>
         ${mode === 'mentor' && html`<${MentorPanel} id=${p.id} onJump=${(pid) => { const j = ids.indexOf(pid); if (j >= 0) setI(j); }} />`}
         ${mode === 'edit' && html`<${Editor} photo=${p} recipe=${recipe} setRecipe=${setRecipe} contestId=${contestId}
-          onSaved=${(pid, edited) => onPatch && onPatch(pid, { edited: edited ? 1 : 0 })} />`}
+          onSaved=${(pid, edited) => { setSaves((n) => n + 1); if (p && p.id === pid) setP({ ...p, edited: edited ? 1 : 0 }); onPatch && onPatch(pid, { edited: edited ? 1 : 0 }); }} />`}
         ${mode === 'info' && html`
 
         ${p.caption && html`<div><h3>地端模型的描述</h3><p>${p.caption}</p>

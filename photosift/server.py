@@ -28,7 +28,8 @@ LIST_COLS = (
     "p.id, p.filename, p.width, p.height, p.taken_at, p.category, p.aesthetic, p.tech, p.sharp, p.prefilter, "
     "p.vlm_score, p.group_id, p.group_size, p.is_best, p.flags, p.rating, p.flag, p.caption, p.event_id, p.error, "
     "p.light, p.taste, "
-    "(SELECT e.recipe IS NOT NULL FROM edits e WHERE e.photo_id=p.id) edited"
+    "(SELECT e.recipe IS NOT NULL FROM edits e WHERE e.photo_id=p.id) edited, "
+    "(SELECT CAST(e.updated_at AS INTEGER) FROM edits e WHERE e.photo_id=p.id AND e.recipe IS NOT NULL) edit_at"
 )
 SORTS = {
     "time": "p.taken_ts ASC, p.id",
@@ -215,7 +216,7 @@ class SeminarIn(BaseModel):
 
 
 class RulesIn(BaseModel):
-    rules: list[str]
+    rules: list  # each a sentence, or {id, text, when, when_en, pin} as the notebook holds them
 
 
 class WizardIn(BaseModel):
@@ -537,25 +538,35 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             c.execute("UPDATE photos SET is_best=1 WHERE id=?", (pid,))
         return {"ok": True}
 
+    def _picture(request: Request, path: Path, tag: str):
+        """A photo the browser may keep, but must ask about each time: an edit changes it under the same address."""
+        etag = f'"{tag}"'
+        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        return FileResponse(path, media_type="image/jpeg", headers=headers)
+
     @app.get("/api/thumb/{pid}")
-    def thumb(pid: int):
-        p = ctx.thumb_path(pid)
+    def thumb(pid: int, request: Request, original: bool = False):
+        """The photo as it looks now, with its saved edit; `original` asks for the untouched one."""
+        p = ctx.thumb_path(pid) if original else ctx.look_thumb(pid)
         if not p.exists():
             raise HTTPException(404)
-        return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+        return _picture(request, p, f"t{pid}-{'' if original else ctx.look_key(pid)}")
 
     @app.get("/api/preview/{pid}")
-    def preview(pid: int, px: int = 1600):
+    def preview(pid: int, request: Request, px: int = 1600, original: bool = False):
         px = 2400 if px > 2000 else 1600 if px > 1024 else 1024
+        tag = f"p{pid}-{px}-{'' if original else ctx.look_key(pid)}"
         try:
-            p = ctx.preview(pid, px)
+            p = ctx.preview(pid, px) if original else ctx.look(pid, px)
         except KeyError:
             raise HTTPException(404)
         except Exception:
-            p = ctx.thumb_path(pid)  # original moved or unreadable: the thumbnail is better than nothing
+            p, tag = ctx.thumb_path(pid), f"p{pid}-small"  # original moved or unreadable: the thumbnail is better than nothing
             if not p.exists():
                 raise HTTPException(404)
-        return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+        return _picture(request, p, tag)
 
     def _show_in_file_manager(path: str) -> None:
         """Highlights a file, or opens a folder, in Finder / Explorer."""

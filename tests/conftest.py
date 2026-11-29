@@ -129,6 +129,17 @@ class FakeVLM:
         props = (schema or {}).get("properties", {})
         if "title" in props:
             return {"title": "測試活動"}
+        if "adopt" in props:  # seminar: which of the teacher's rules it writes into its notebook, in its own words
+            import re
+
+            offered = re.findall(r"^(\d+)\. （", user.split("建議的原則")[1].split("你目前的評審筆記")[0], flags=re.M)
+            self.k = getattr(self, "k", 0) + 1
+            return {"reflection": f"測試文字{self.k}", "adopt": [{"no": int(n), "rule": f"我的話{self.k}：第 {n} 條"} for n in offered[:2]] + [{"no": 99, "rule": "不存在的編號"}],
+                    "revise": [{"no": 1, "rule": "改寫過的第一條"}] if "1. （" in user.split("你目前的評審筆記")[1] and getattr(self, "revise", False) else []}  # fmt: skip
+        if "rules" in props and "no" in str(props["rules"]):  # seminar: putting right the rules it has just added
+            import re
+
+            return {"rules": [{"no": int(n), "rule": f"修正過：第 {n} 條，只在符合條件時才這樣判斷"} for n in re.findall(r"^(\d+)\. （", user, flags=re.M)]}
         level = 5
         if images:
             im = Image.open(io.BytesIO(images[0])).convert("L").resize((8, 8))
@@ -291,7 +302,11 @@ class FakeProvider:
         elif "habits" in props:  # seminar: advice for the on-device model
             data = {"summary": "看得到主體，但分數都擠在中間", "did_well": ["會指出畫面裡具體的東西"],
                     "habits": [{"pattern": "分數缺乏鑑別度", "evidence": "照片 1、2", "correction": "先排出最好和最差的再給分"}],
-                    "rules": ["1. 先找出主體，主體不明確的照片整體不超過 5 分", "光線平淡時光線分數不超過 5 分", "光線平淡時光線分數不超過 5 分", "x" * 200],
+                    "rules": [{"rule": "1. 先找出主體；主體一眼看不出來才扣分，留白多不算", "applies": "所有照片", "applies_en": ""},
+                              {"rule": "逆光時先判斷是不是刻意的剪影，輪廓清楚就不算曝光失誤", "applies": "逆光或剪影的照片",
+                               "applies_en": "a backlit photo with subjects in silhouette"},
+                              {"rule": "逆光時先判斷是不是刻意的剪影，輪廓清楚就不算曝光失誤", "applies": "重複的", "applies_en": "x"},
+                              "光線平淡時，光線這一項照實給分，不因為主體好就拉高"],
                     "copying": "有經過思考"}  # fmt: skip
         elif "notes" in props:
             data = {"notes": "請把技術分數打嚴一點", "observations": ["技術分數偏高"]}

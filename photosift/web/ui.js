@@ -57,7 +57,8 @@ export const CATS = {
   event: '活動與表演', vehicle: '交通工具', macro: '微距與靜物', document: '文件與截圖',
 };
 export const VLM_KEYS = [['composition', '構圖'], ['lighting', '光線'], ['color', '色彩'], ['subject', '主體'], ['story', '意境故事'], ['overall', '整體']];
-export const thumb = (id) => `/api/thumb/${id}`;
+// A photo as it looks now, with its saved edit. `original` asks for the untouched one; `v` changes when the edit does.
+export const thumb = (id, original, v) => `/api/thumb/${id}${original ? '?original=1' : v ? `?v=${v}` : ''}`;
 export const qs = (o) => Object.entries(o).filter(([, v]) => v !== '' && v != null && v !== false).map(([k, v]) => `${k}=${encodeURIComponent(v === true ? 1 : v)}`).join('&');
 
 // ---- icons (inline, stroke) ------------------------------------------------
