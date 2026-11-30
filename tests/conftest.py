@@ -264,6 +264,13 @@ class FakeProvider:
                 "sequence_note": "由近到遠。", "weak": [{"no": picks[-1], "why": "和系列的色調不合"}, {"no": 999, "why": "x"}],
                 "gaps": ["少一張收尾的大景"],
             }
+        elif "statement" in props and "chapters" in props:  # exhibition: the series wording again, the works left as they are
+            import re
+
+            text = "\n".join(p for p in parts if isinstance(p, str))
+            n = int(re.search(r"剛好 (\d+) 個章節", text).group(1))
+            data = {"title": "兩地之間", "statement": "同一個人在兩片大陸上看到的安靜。",
+                    "chapters": [{"title": f"新章{i + 1}", "idea": f"第 {i + 1} 章的新說法"} for i in range(n if self.model != "miscount" else n + 1)]}
         elif "bio" in props:
             text = "\n".join(p for p in parts if isinstance(p, str))
             data = {"bio": "攝影者的簡介。", "statement": "我拍這個系列是因為" + ("有回答" if "攝影者自己的回答" in text else "沒有回答") + "。"}

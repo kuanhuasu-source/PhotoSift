@@ -314,6 +314,102 @@ def test_words_are_written_from_text_alone(curated, fakes):
     assert ctx.db.val("SELECT COUNT(*) FROM cloud_calls WHERE purpose='exhibit_copy' AND images=0") == 1
 
 
+def test_a_direction_for_the_words_reaches_every_writer(curated, fakes):
+    ctx, xid, *_ = curated
+    vlm, prov = fakes
+    exhibition.write_copy(ctx, xid)
+    plain = prov.calls[-1]["text"]
+    assert "攝影者希望文字帶出的方向" not in plain and "拍攝地區：" not in plain  # nothing changes until a direction is given
+
+    # half the works were taken in Iceland, the rest in Japan and Taiwan; the photographer wants the contrast brought out
+    s = exhibition.state(ctx, xid)
+    assert s["regions"]["by"] == [{"continent": "亞洲", "n": 6, "countries": ["日本", "台灣"]}] or s["regions"]["by"][0]["continent"] == "亞洲"
+    north = [w["photo_id"] for w in s["works"][:3]]
+    ctx.db.run(f"UPDATE photos SET lat=64.15, lon=-21.94 WHERE id IN ({','.join('?' * 3)})", tuple(north))
+    nowhere = s["works"][3]["photo_id"]
+    ctx.db.run("UPDATE photos SET lat=NULL, lon=NULL WHERE id=?", (nowhere,))
+    exhibition.update(ctx, xid, spec={"angle": "  歐洲與亞洲\n的對比  "})
+    s = exhibition.state(ctx, xid)
+    assert s["spec"]["angle"] == "歐洲與亞洲 的對比"
+    r = s["regions"]
+    assert {x["continent"]: x["n"] for x in r["by"]} == {"歐洲": 3, "亞洲": 2} and r["unknown"] == 1
+    assert "歐洲 3 張（冰島）" in r["text"] and "另有 1 張沒有位置資訊" in r["text"]
+    assert [w["region"] for w in s["works"] if w["photo_id"] == nowhere] == [None]
+
+    exhibition.write_copy(ctx, xid)
+    sent = prov.calls[-1]
+    assert sent["images"] == 0 and "攝影者希望文字帶出的方向：歐洲與亞洲 的對比" in sent["text"] and "歐洲 3 張（冰島）" in sent["text"]
+    assert sent["text"].count("拍攝地區：歐洲（冰島）") == 3 and "不要猜它是在哪裡拍的" in sent["text"] and "不要每一件都用同一種對比句" in sent["text"]
+    exhibition.write_profile(ctx, xid)
+    assert "攝影者希望文字帶出的方向：歐洲與亞洲 的對比" in prov.calls[-1]["text"] and prov.calls[-1]["images"] == 0
+
+    # the series wording can be written again on its own: the works and their order stay, and the old wording can be put back
+    before = exhibition.get(ctx, xid)["curation"]
+    order = [(w["photo_id"], w["chapter"]) for w in s["works"]]
+    out = exhibition.rewrite_frame(ctx, xid)
+    sent = prov.calls[-1]
+    assert sent["images"] == 0 and "作品和順序都已經確定" in sent["text"] and "歐洲與亞洲 的對比" in sent["text"] and "｜歐洲（冰島）" in sent["text"]
+    assert out["title"] == "兩地之間" and not out["chapters_kept"] and out["tokens"] > 0
+    after = exhibition.state(ctx, xid)
+    assert after["curation"]["title"] == "兩地之間" and [c["title"] for c in after["curation"]["chapters"]] == ["新章1", "新章2"]
+    assert [(w["photo_id"], w["chapter"]) for w in after["works"]] == order and after["curation"]["frame_before"]["title"] == before["title"]
+    assert ctx.db.val("SELECT COUNT(*) FROM cloud_calls WHERE purpose='exhibit_frame' AND images=0") == 1
+    local = exhibition.rewrite_frame(ctx, xid, use_cloud=False)
+    assert local["tokens"] == 0 and local["model"] == "fake-vlm"
+    assert exhibition.restore_frame(ctx, xid) and exhibition.restore_frame(ctx, xid) is False
+    prov.model = "miscount"  # a model that returns the wrong number of chapters: its title is taken, the chapters are kept
+    odd = exhibition.rewrite_frame(ctx, xid)
+    prov.model = "fake-cloud"
+    assert odd["chapters_kept"] and len(exhibition.get(ctx, xid)["curation"]["chapters"]) == 2
+
+    # the curator is told as well, with where each candidate is from
+    exhibition.curate(ctx, xid, "cloud")
+    asked = prov.calls[-1]["text"]
+    assert "攝影者希望這個展的文字帶出的方向：歐洲與亞洲 的對比" in asked and "｜歐洲（冰島）" in asked and "不要為了它放進較弱的照片" in asked
+
+
+def test_a_work_that_leans_is_found_and_levelled(curated, fakes):
+    ctx, xid, ids, root, *_ = curated
+    s = exhibition.state(ctx, xid)
+    assert all(w["level"]["lean"] is False for w in s["works"])  # noise has no horizon: nothing is claimed
+    assert not any("水平" in c["text"] for c in s["checks"])
+    assert exhibition.straighten(ctx, xid)["turned"] == []
+
+    # one work is replaced by a picture of a building photographed two degrees off
+    w = s["works"][1]
+    path = Path(ctx.db.val("SELECT path FROM photos WHERE id=?", (w["photo_id"],)))
+    before = path.read_bytes()
+    im = Image.new("RGB", (1800, 1200), (200, 205, 210))
+    px = im.load()
+    for x0 in range(0, 1800, 150):
+        for y in range(1200):
+            for dx in range(6):
+                px[(x0 + dx) % 1800, y] = (40, 40, 45)  # uprights
+    for y0 in range(100, 1200, 200):
+        for x in range(1800):
+            for dy in range(5):
+                px[x, (y0 + dy) % 1200] = (60, 60, 70)  # floors
+    im = im.rotate(2.0, resample=Image.Resampling.BICUBIC).crop((150, 100, 1650, 1100))
+    for cache in (ctx.home / "previews", ctx.home / "thumbs"):
+        for f in cache.rglob(f"{w['photo_id']}*"):
+            f.unlink()
+    im.save(path, "JPEG", quality=92)
+    ctx.__dict__.pop("_level", None)
+
+    s = exhibition.state(ctx, xid)
+    lean = next(x for x in s["works"] if x["photo_id"] == w["photo_id"])
+    assert lean["level"]["lean"] and 1.5 <= abs(lean["level"]["turn"]) <= 2.5
+    assert any("水平歪了約" in c["text"] and c["level"] == "warn" for c in s["checks"])
+    original = path.read_bytes()
+    out = exhibition.straighten(ctx, xid, [w["photo_id"]])
+    assert [t["photo_id"] for t in out["turned"]] == [w["photo_id"]] and path.read_bytes() == original  # the file is not touched
+    s = exhibition.state(ctx, xid)
+    done = next(x for x in s["works"] if x["photo_id"] == w["photo_id"])
+    assert done["use_edit"] and done["edited"] and not done["level"]["lean"]  # measured again on the levelled picture
+    assert not any("水平" in c["text"] for c in s["checks"]) and exhibition.straighten(ctx, xid)["turned"] == []
+    assert before != original  # (the stand-in really was swapped)
+
+
 def test_the_biography_comes_from_an_interview_not_from_imagination(curated, fakes):
     ctx, xid, *_ = curated
     vlm, prov = fakes
@@ -521,6 +617,15 @@ def test_exhibition_over_http(show, fakes, tmp_path):
         assert s["profile"]["bio"] == "改過的"
         s = client.put(f"/api/exhibitions/{xid}", json={"name": "改名的個展", "spec": {"author": "王小明"}}).json()
         assert s["name"] == "改名的個展" and s["spec"]["author"] == "王小明" and s["spec"]["count"] == 5
+        # a direction for the words, the series wording on its own, and the level check
+        s = client.put(f"/api/exhibitions/{xid}", json={"spec": {"angle": "歐洲與亞洲的對比"}}).json()
+        assert s["spec"]["angle"] == "歐洲與亞洲的對比" and s["regions"]["by"] and all("level" in w and "region" in w for w in s["works"])
+        s = client.post(f"/api/exhibitions/{xid}/frame", json={}).json()
+        assert s["written"]["title"] == "兩地之間" == s["curation"]["title"] and s["curation"]["frame_before"]["title"] == "靜水流年"
+        assert client.post(f"/api/exhibitions/{xid}/frame/restore").json()["curation"]["title"] == "靜水流年"
+        assert client.post(f"/api/exhibitions/{xid}/frame/restore").status_code == 400
+        s = client.post(f"/api/exhibitions/{xid}/level", json={}).json()
+        assert s["levelled"]["turned"] == [] and not any("水平" in c["text"] for c in s["checks"])  # nothing in these leans
         preview = client.get(f"/api/exhibitions/{xid}/poster")
         assert preview.headers["content-type"] == "image/jpeg" and Image.open(io.BytesIO(preview.content)).size == (1262, 1785)
         client.post(f"/api/exhibitions/{xid}/package", json={"dest": str(tmp_path / "x")})

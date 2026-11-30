@@ -198,6 +198,7 @@ export function PhotoViewer({ ids, index, onClose, onPatch, startMode = 'info', 
   const [mode, setMode] = useState(startMode); // info | edit | mentor
   const [recipe, setRecipe] = useState(null);
   const [original, setOriginal] = useState(false); // hold to compare with the untouched photo
+  const [grid, setGrid] = useState(false); // level lines over the picture, for straightening by eye
   const [saves, setSaves] = useState(0); // goes up when an edit is saved, so the picture is fetched again
   const id = ids[i];
   const rendered = useRendered(id, recipe, mode === 'edit');
@@ -252,6 +253,7 @@ export function PhotoViewer({ ids, index, onClose, onPatch, startMode = 'info', 
           : mode === 'edit' && rendered ? rendered : `/api/preview/${id}?px=1600&v=${saves}`} alt="" />
         ${(mode === 'edit' || (p && p.edited)) && html`<button class="hold" onMouseDown=${() => setOriginal(true)} onMouseUp=${() => setOriginal(false)}
           onMouseLeave=${() => setOriginal(false)}>${original ? '原圖' : mode === 'edit' ? '按住看原圖' : '已後製，按住看原圖'}</button>`}
+        ${mode === 'edit' && grid && html`<div class="level-grid"></div>`}
         ${i > 0 && html`<button class="arrow l" onClick=${() => setI(i - 1)}><${Icon} name="left" size=${22} /></button>`}
         ${i < ids.length - 1 && html`<button class="arrow r" onClick=${() => setI(i + 1)}><${Icon} name="right" size=${22} /></button>`}
       </div>
@@ -273,7 +275,7 @@ export function PhotoViewer({ ids, index, onClose, onPatch, startMode = 'info', 
           <button class=${mode === 'mentor' ? 'on' : ''} disabled=${!!p.error} onClick=${() => setMode('mentor')}>大師 <span class="kbd">M</span></button>
         </div>
         ${mode === 'mentor' && html`<${MentorPanel} id=${p.id} onJump=${(pid) => { const j = ids.indexOf(pid); if (j >= 0) setI(j); }} />`}
-        ${mode === 'edit' && html`<${Editor} photo=${p} recipe=${recipe} setRecipe=${setRecipe} contestId=${contestId}
+        ${mode === 'edit' && html`<${Editor} photo=${p} recipe=${recipe} setRecipe=${setRecipe} contestId=${contestId} grid=${grid} setGrid=${setGrid}
           onSaved=${(pid, edited) => { setSaves((n) => n + 1); if (p && p.id === pid) setP({ ...p, edited: edited ? 1 : 0 }); onPatch && onPatch(pid, { edited: edited ? 1 : 0 }); }} />`}
         ${mode === 'info' && html`
 

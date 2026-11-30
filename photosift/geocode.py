@@ -66,7 +66,27 @@ def nearest(lat: float, lon: float, max_km: float = 150.0) -> dict | None:
     i = int(d.argmin())
     if d[i] > max_km:
         return None
-    return {"label": _label(names[i], countries[i]), "tz": tzs[i], "km": float(d[i])}
+    return {"label": _label(names[i], countries[i]), "tz": tzs[i], "km": float(d[i]), "country": countries[i]}
+
+
+CONTINENT_ZH = {"AS": "亞洲", "EU": "歐洲", "NA": "北美洲", "SA": "南美洲", "AF": "非洲", "OC": "大洋洲", "AN": "南極洲"}
+_continents: dict[str, str] | None = None
+
+
+def region(lat: float | None, lon: float | None, max_km: float = 300.0) -> dict | None:
+    """Which part of the world a photo was taken in: {continent, country}, in Chinese. None when it has no position."""
+    global _continents
+    if lat is None or lon is None:
+        return None
+    c = nearest(lat, lon, max_km)
+    if c is None or not c.get("country"):
+        return None
+    if _continents is None:
+        import geonamescache
+
+        _continents = {k: v.get("continentcode", "") for k, v in geonamescache.GeonamesCache().get_countries().items()}
+    cont = CONTINENT_ZH.get(_continents.get(c["country"], ""))
+    return {"continent": cont, "country": COUNTRY_ZH.get(c["country"], c["country"])} if cont else None
 
 
 def place_name(lat: float, lon: float, max_km: float = 150.0) -> str | None:

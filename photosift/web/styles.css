@@ -528,3 +528,7 @@ label.opt input { margin-top: 3px; }
 .pair .ba { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; background: #0c0c0b; cursor: pointer; }
 .pair .ba img { width: 100%; aspect-ratio: 3/2; object-fit: contain; display: block; }
 .pair > .stack { padding: 9px 12px 12px; }
+/* level lines over the picture while straightening */
+.stage .level-grid { position: absolute; inset: 18px; pointer-events: none; mix-blend-mode: difference;
+  background-image: linear-gradient(rgba(255,255,255,.55) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.55) 1px, transparent 1px);
+  background-size: 100% 10%, 10% 100%; }

@@ -200,6 +200,10 @@ class MoveIn(BaseModel):
     role: str | None = None
 
 
+class LevelIn(BaseModel):
+    photo_ids: list[int] | None = None  # None: every work that leans
+
+
 class ProfileIn(BaseModel):
     questions: list | None = None
     bio: str | None = None
@@ -1036,6 +1040,30 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         _show(xid)
         out = exhibition.write_copy(ctx, xid, body.only_empty, body.use_cloud)
         return {**out, **_show(xid)}
+
+    @app.post("/api/exhibitions/{xid}/frame")
+    def exhibition_frame(xid: int, body: CopyIn):
+        """The series title, statement and chapter names again, from text alone. The works and their order stay."""
+        _show(xid)
+        try:
+            out = exhibition.rewrite_frame(ctx, xid, body.use_cloud)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"written": out, **_show(xid)}
+
+    @app.post("/api/exhibitions/{xid}/frame/restore")
+    def exhibition_frame_restore(xid: int):
+        _show(xid)
+        if not exhibition.restore_frame(ctx, xid):
+            raise HTTPException(400, "沒有可以還原的文字。")
+        return _show(xid)
+
+    @app.post("/api/exhibitions/{xid}/level")
+    def exhibition_level(xid: int, body: LevelIn):
+        """Levels the works that lean: the ones named, or all of them. The originals are not touched."""
+        _show(xid)
+        out = exhibition.straighten(ctx, xid, body.photo_ids)
+        return {"levelled": out, **_show(xid)}
 
     @app.post("/api/exhibitions/{xid}/profile/questions")
     def exhibition_profile_questions(xid: int):

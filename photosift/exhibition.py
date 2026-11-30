@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import contest, editing, imaging, local_vlm, mentor, retouch, submission, taxonomy
+from . import contest, editing, geocode, imaging, local_vlm, mentor, retouch, submission, taxonomy
 from .cloud import CloudError, Img, estimate_image_tokens, get_provider
 from .context import Ctx
 
@@ -42,6 +42,7 @@ DEFAULT_SPEC = {
     "author": "",
     "exif": "all",
     "poster_note": "",       # dates and place for the poster, once the organiser has set them
+    "angle": "",             # what the photographer wants the words to bring out, e.g. the contrast between two places
     "poster_style": "light",
 }
 GOOD_DPI = 150
@@ -86,6 +87,7 @@ def clean_spec(s: dict) -> dict:
         "author": str(s.get("author") or "").strip()[:40],
         "exif": s.get("exif") if s.get("exif") in submission.EXIF_POLICIES else "all",
         "poster_note": str(s.get("poster_note") or "").strip()[:80],
+        "angle": " ".join(str(s.get("angle") or "").split())[:200],
         "poster_style": s.get("poster_style") if s.get("poster_style") in ("light", "dark") else "light",
     }
 
@@ -581,6 +583,8 @@ def _request(ctx: Ctx, x: dict, cands: list[dict]) -> list:
         "- gaps：這個系列還缺什麼樣的照片（沒有就給空陣列）"
         + (f"\n\n標示「攝影者預選」的 {len(mine)} 張是他自己挑出來定義這個系列的。除非某一張明顯破壞系列或和另一張幾乎一樣，"
            "否則請保留，並圍繞它們安排其他作品。" if mine else "")
+        + (f"\n\n攝影者希望這個展的文字帶出的方向：{spec['angle']}\n系列名稱、策展論述和章節名稱請呼應它；排序時也可以讓它成為節奏的一部分"
+           "（例如讓不同地方的畫面互相對照），但不要為了它放進較弱的照片。候選說明裡標有拍攝地區的，是依照片記錄的位置。" if spec.get("angle") else "")
     ]  # fmt: skip
     for k in range(0, len(cands), SHEET):
         chunk = cands[k : k + SHEET]
@@ -590,8 +594,9 @@ def _request(ctx: Ctx, x: dict, cands: list[dict]) -> list:
         for no, p in zip(nums, chunk):
             pr = p["print"]
             soft = "，近看略軟" if pr["level"] == "soft" else ""
+            place = geocode.region(p.get("lat"), p.get("lon")) if spec.get("angle") else None
             lines.append(f"{no}. {local_vlm.card(p)}｜{'直式' if pr['orientation'] == 'portrait' else '橫式'}｜{pr['dpi']} dpi{soft}｜地端評分 {p['q']:.0f}"
-                         + ("｜攝影者預選" if p["id"] in mine else ""))  # fmt: skip
+                         + (f"｜{place['continent']}（{place['country']}）" if place else "") + ("｜攝影者預選" if p["id"] in mine else ""))  # fmt: skip
         parts.append("\n".join(lines))
     return parts
 
@@ -711,11 +716,91 @@ def curate(ctx: Ctx, xid: int, mode: str = "cloud", progress=lambda done, total,
 # ----------------------------------------------------------------------- works
 
 
+def regions(ws: list[dict]) -> dict:
+    """Where the hung works were taken, by part of the world, as far as the files record a position."""
+    hung = [w for w in ws if w["role"] == "work"]
+    by: dict[str, list[str]] = {}
+    for w in hung:
+        if w.get("region"):
+            by.setdefault(w["region"]["continent"], []).append(w["region"]["country"])
+    rows = [{"continent": c, "n": len(v), "countries": list(dict.fromkeys(v))} for c, v in sorted(by.items(), key=lambda kv: -len(kv[1]))]
+    unknown = len(hung) - sum(r["n"] for r in rows)
+    text = "、".join(f"{r['continent']} {r['n']} 張（{'、'.join(r['countries'][:4])}）" for r in rows)
+    if rows and unknown:
+        text += f"，另有 {unknown} 張沒有位置資訊"
+    return {"by": rows, "unknown": unknown, "text": text}
+
+
+def _angle(x: dict, ws: list[dict]) -> str:
+    """What the photographer wants the words to bring out, with what the files say about where the works are from.
+
+    Empty unless the photographer has said something: without a direction the writing is asked for as before.
+    """
+    a = x["spec"].get("angle", "")
+    if not a:
+        return ""
+    r = regions(ws)
+    return (
+        f"攝影者希望文字帶出的方向：{a}\n"
+        + (f"依照片記錄的位置，展出的作品來自：{r['text']}。\n" if r["by"] else "")
+        + "請把這個方向自然地寫進去：它是貫穿全展的一條線，不必每一句都提。只寫畫面和資料裡有根據的東西，"
+        "沒有標示拍攝地區的作品，不要猜它是在哪裡拍的。\n"
+    )
+
+
+def _where(w: dict) -> str:
+    return f"{w['region']['continent']}（{w['region']['country']}）" if w.get("region") else ""
+
+
+# A lean is only acted on when the measurement is sure of itself and the angle is one a horizon can be off by;
+# the same bounds the editing suggestions use. Outside them the picture is left for the eye to judge.
+LEVEL_MIN, LEVEL_MAX, LEVEL_SURE = 0.4, 6.0, 0.6
+
+
+def level_of(ctx: Ctx, pid: int, recipe: dict) -> dict:
+    """How far a work leans as it would be printed: {"turn": degrees that would level it, "lean": whether to say so}.
+
+    Measured on the picture with its edit applied, so a work that has been levelled reads as level. A measurement
+    is only as good as the lines in the picture: without a horizon or upright walls it reports nothing.
+    """
+    cache = ctx.__dict__.setdefault("_level", {})
+    key = (pid, json.dumps(recipe, sort_keys=True))
+    if key not in cache:
+        try:
+            turn, sure = editing.detect_tilt(editing.render(retouch.base_image(ctx, pid), recipe).convert("RGB"))
+        except (OSError, ValueError):
+            turn, sure = 0.0, 0.0
+        if len(cache) > 2000:
+            cache.clear()
+        cache[key] = {"turn": turn, "lean": bool(sure >= LEVEL_SURE and LEVEL_MIN <= abs(turn) <= LEVEL_MAX)}
+    return cache[key]
+
+
+def straighten(ctx: Ctx, xid: int, photo_ids: list[int] | None = None) -> dict:
+    """Levels works that lean: the ones named, or every one that does. Returns how many were turned.
+
+    The turn is added to the work's edit, so nothing already done to the photo is lost, and the original file is
+    not touched. A work set to print the original is switched to its edited version, since the turn lives there.
+    """
+    x = get(ctx, xid)
+    ws = {w["photo_id"]: w for w in works(ctx, x)}
+    ids = [pid for pid in (photo_ids if photo_ids else ws) if pid in ws and ws[pid]["level"]["lean"] and not ws[pid]["missing"]]
+    turned = []
+    for pid in ids:
+        w = ws[pid]
+        now = retouch.load(ctx, pid)["recipe"] if w["use_edit"] else {}  # what this work prints today
+        recipe = editing.clean({**now, "rotate": now.get("rotate", 0.0) + w["level"]["turn"]})
+        retouch.save_recipe(ctx, pid, recipe)
+        update_work(ctx, xid, pid, {"use_edit": True})
+        turned.append({"photo_id": pid, "turn": w["level"]["turn"]})
+    return {"turned": turned, "asked": len(photo_ids or ids)}
+
+
 def works(ctx: Ctx, x: dict) -> list[dict]:
     """Works in hanging order, then reserves, each with what its caption card and its print need."""
     rows = ctx.db.all(
         "SELECT w.*, p.path, p.filename, p.size, p.width, p.height, p.taken_at, p.time_source, p.light, p.event_id, p.camera, p.lens, "
-        "p.focal, p.aperture, p.shutter, p.iso, p.caption, p.vlm, p.group_id, "
+        "p.focal, p.aperture, p.shutter, p.iso, p.caption, p.vlm, p.group_id, p.lat, p.lon, "
         "(SELECT e.recipe FROM edits e WHERE e.photo_id=p.id) recipe "
         "FROM exhibition_works w JOIN photos p ON p.id=w.photo_id WHERE w.exhibition_id=? ORDER BY w.role='reserve', w.chapter, w.position, w.photo_id",
         (x["id"],),
@@ -732,6 +817,8 @@ def works(ctx: Ctx, x: dict) -> list[dict]:
         d["missing"] = not Path(d["path"]).exists()
         d["facts"] = submission.facts(ctx, d)
         d["gear"] = " ".join(v for v in (d["camera"], d["lens"]) if v) or ""
+        d["region"] = geocode.region(d["lat"], d["lon"])
+        d["level"] = level_of(ctx, d["photo_id"], d["recipe"])
         out.append(d)
     n = 0
     for d in out:
@@ -852,6 +939,7 @@ def write_copy(ctx: Ctx, xid: int, only_empty: bool = False, use_cloud: bool = T
     if not ws:
         return {"written": 0, "tokens": 0, "model": "", "over_limit": 0}
     chapters = cur.get("chapters") or []
+    angle = _angle(x, works(ctx, x))
 
     def material(w: dict) -> str:
         lines = [f"作品編號 {w['photo_id']}", f"目前的作品名稱：{w['title'] or '（尚未命名）'}"]
@@ -859,6 +947,8 @@ def write_copy(ctx: Ctx, xid: int, only_empty: bool = False, use_cloud: bool = T
             lines.append(f"所屬章節：{chapters[w['chapter']]['title']}")
         lines.append("畫面內容：" + local_vlm.card(w))
         lines += [f"{k}：{v}" for k, v in w["facts"] if k in ("拍攝時間", "拍攝地點")]
+        if angle and _where(w):
+            lines.append(f"拍攝地區：{_where(w)}")
         if w["why"]:
             lines.append(f"策展人選它的理由：{w['why']}")
         said = [q for q in w["questions"] if q.get("a")]
@@ -868,11 +958,15 @@ def write_copy(ctx: Ctx, xid: int, only_empty: bool = False, use_cloud: bool = T
     user = (
         f"展覽名稱：{x['name']}\n系列名稱：{cur.get('title') or (x['theme'] or {}).get('title', '')}\n"
         + (f"策展論述：{cur['statement']}\n" if cur.get("statement") else "")
+        + angle
         + f"\n請為下面 {len(ws)} 件展出作品各取一個作品名稱並寫一段作品說明，會印在作品旁的說明牌上。\n"
         f"- description：{spec['desc_max']} 個字以內（含標點），語氣{submission.TONES[spec['tone']]}。"
         "寫這張照片讓人看到什麼、感受到什麼；攝影師有說明動機時，把他的說法自然地寫進去。不要寫拍攝參數。\n"
         "- title：已經有作品名稱的請原樣回傳；尚未命名的取一個 8 字以內的名稱，同一個系列裡的名稱不要重複用同一個詞。\n"
-        "- id 必須是作品編號。每件作品的說明要有各自的重點，不要套用同一個句型。\n\n"
+        "- id 必須是作品編號。每件作品的說明要有各自的重點，不要套用同一個句型。\n"
+        + ("- 攝影者指定了文字方向：說明可以點出這件作品在那條線上的位置（例如它呈現的是哪一邊的風景或氣氛），"
+           "但仍以這張照片本身為主，不要每一件都用同一種對比句。\n" if angle else "")
+        + "\n"
         + "\n\n".join(material(w) for w in ws)
     )
     drafts, tokens, model = submission.draft_copy(ctx, user, {w["photo_id"] for w in ws}, spec["desc_max"], use_cloud, "exhibit_copy")
@@ -886,6 +980,78 @@ def write_copy(ctx: Ctx, xid: int, only_empty: bool = False, use_cloud: bool = T
         update_work(ctx, xid, pid, patch)
     still = sum(len(d["description"]) > spec["desc_max"] for d in drafts.values())
     return {"written": len(drafts), "tokens": tokens, "model": model, "over_limit": still}
+
+
+_TEXT = {"type": "string"}
+FRAME_SCHEMA = {
+    "type": "object",
+    "properties": {"title": _TEXT, "statement": _TEXT,
+                   "chapters": {"type": "array", "items": {"type": "object", "properties": {"title": _TEXT, "idea": _TEXT},
+                                                           "required": ["title", "idea"], "additionalProperties": False}}},
+    "required": ["title", "statement", "chapters"],
+    "additionalProperties": False,
+}  # fmt: skip
+FRAME_KEYS = ("title", "statement", "chapters")
+
+
+def rewrite_frame(ctx: Ctx, xid: int, use_cloud: bool = True) -> dict:
+    """The series title, the statement and the chapter names written again, from text alone.
+
+    For when the works are settled and only the words should change, for instance to bring out a direction the
+    photographer has since given. The works and their order stay as they are, and no photo is sent anywhere.
+    The wording it replaces is kept, so it can be put back.
+    """
+    x = get(ctx, xid)
+    cur = x["curation"]
+    if not cur:
+        raise ValueError("還沒有策展結果，請先策展。")
+    ws = [w for w in works(ctx, x) if w["role"] == "work"]
+    chapters = cur.get("chapters") or []
+    lines = [f"{w['no']}. 第 {w['chapter'] + 1} 章｜{local_vlm.card(w)}" + (f"｜{_where(w)}" if _where(w) else "") + (f"｜{w['why']}" if w["why"] else "")
+             for w in ws]  # fmt: skip
+    user = (
+        f"展覽名稱：{x['name']}\n目前的系列名稱：{cur.get('title', '')}\n目前的策展論述：{cur.get('statement', '')}\n"
+        + "目前的章節：\n" + "\n".join(f"　第 {i + 1} 章「{c['title']}」：{c.get('idea', '')}" for i, c in enumerate(chapters)) + "\n"
+        + _angle(x, ws)
+        + f"\n展出的 {len(ws)} 件作品，依展出順序：\n" + "\n".join(lines)
+        + "\n\n作品和順序都已經確定，不會更動。請只重寫這個系列的文字：\n"
+        "- title：系列名稱，8 個字以內\n- statement：兩三句話的策展論述，說這個展在講什麼\n"
+        f"- chapters：剛好 {len(chapters)} 個章節，順序和現在一樣。title 是章節名稱（6 個字以內），idea 是這一章在說什麼"
+    )
+    tokens = 0
+    if use_cloud:
+        prov = get_provider(ctx.settings)
+        res = prov.generate(system=CURATOR_SYSTEM, parts=[user], schema=FRAME_SCHEMA, max_tokens=4000)
+        contest.log_call(ctx, res, prov.name, "exhibit_frame", None)
+        data, tokens, model = res.data, res.input_tokens + res.output_tokens, res.model
+    else:
+        vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
+        data, model = vlm.chat_json(CURATOR_SYSTEM + "\n只輸出 JSON。", user, None, FRAME_SCHEMA, max_tokens=900), vlm.model
+    title, statement = str(data.get("title", "")).strip()[:40], str(data.get("statement", "")).strip()[:600]
+    if not title and not statement:
+        raise CloudError("模型沒有寫出新的文字，請再試一次。")
+    new = [{"title": str(c.get("title", "")).strip()[:24], "idea": str(c.get("idea", "")).strip()[:200]}
+           for c in data.get("chapters") or [] if isinstance(c, dict)]  # fmt: skip
+    kept = len(new) != len(chapters) or not all(c["title"] for c in new)  # a different number of chapters would not fit the works
+    cur["frame_before"] = {k: cur.get(k) for k in FRAME_KEYS}
+    cur.update(title=title or cur.get("title", ""), statement=statement or cur.get("statement", ""))
+    if not kept:
+        cur["chapters"] = [{**old, **c} for old, c in zip(chapters, new)]
+    cur["frame_by"] = model
+    _put(ctx, xid, curation=cur)
+    return {"title": cur["title"], "statement": cur["statement"], "chapters_kept": kept, "tokens": tokens, "model": model}
+
+
+def restore_frame(ctx: Ctx, xid: int) -> bool:
+    """Puts back the title, statement and chapter names from before the last rewrite."""
+    cur = get(ctx, xid)["curation"] or {}
+    before = cur.pop("frame_before", None)
+    if not before:
+        return False
+    cur.update({k: v for k, v in before.items() if v is not None})
+    cur.pop("frame_by", None)
+    _put(ctx, xid, curation=cur)
+    return True
 
 
 PROFILE_Q_SCHEMA = submission.QUESTION_SCHEMA
@@ -970,6 +1136,7 @@ def write_profile(ctx: Ctx, xid: int, use_cloud: bool = True) -> dict:
         + (f"策展論述：{cur['statement']}\n" if cur.get("statement") else "")
         + ("章節：" + "、".join(c["title"] for c in cur.get("chapters", [])) + "\n" if cur.get("chapters") else "")
         + f"從照片檔得知的事實：{_facts_text(ctx, x)}\n"
+        + _angle(x, works(ctx, x))
         + ("攝影者自己的回答：\n" + "\n".join(f"　問：{q['q']}　答：{q['a']}" for q in said) if said else "攝影者沒有回答任何問題。")
         + "\n\n請寫：\n"
         "- bio：個人簡介，第三人稱，120 字以內。只寫上面有根據的事\n"
@@ -1023,6 +1190,8 @@ def preflight(ctx: Ctx, x: dict, ws: list[dict] | None = None) -> list[dict]:
             add("error", f"{name}印成 {spec['frame_w']:g}×{spec['frame_h']:g} 公分只有 {pr['dpi']} dpi，會明顯模糊。")
         elif pr["level"] == "soft":
             add("warn", f"{name}印成 {spec['frame_w']:g}×{spec['frame_h']:g} 公分是 {pr['dpi']} dpi，站近看會略軟。")
+        if w["level"]["lean"]:
+            add("warn", f"{name}的水平歪了約 {abs(w['level']['turn']):.1f} 度。在作品清單按「轉正」可以修正，原始檔不會被更動。")
         if pr["trim"] > 0.01:
             add("warn", f"{name}的比例和畫框不同，輸出時會從兩側置中裁掉 {round(pr['trim'] * 100)}%。想自己決定裁哪裡，請到後製裡裁成畫框的比例。")
         if not w["title"]:
@@ -1168,7 +1337,7 @@ def state(ctx: Ctx, xid: int) -> dict:
     ws = works(ctx, x)
     cands = pool(ctx, x)
     slim = [{k: w[k] for k in ("photo_id", "role", "chapter", "no", "title", "description", "questions", "why", "use_edit", "edited",
-                               "filename", "print", "missing", "facts", "gear")} for w in ws]  # fmt: skip
+                               "filename", "print", "missing", "facts", "gear", "level", "region")} for w in ws]  # fmt: skip
     theme = None
     if x["theme"]:
         theme = {k: x["theme"].get(k) for k in ("key", "kind", "title", "pitch", "thread", "excluded", "pinned", "probes", "named_by")}
@@ -1188,5 +1357,6 @@ def state(ctx: Ctx, xid: int) -> dict:
         "reserves": [w for w in slim if w["role"] == "reserve"],
         "checks": preflight(ctx, x, ws),
         "profile": x["profile"] or {},
+        "regions": regions(ws),
         "packages": [{**p, "exists": Path(p["folder"]).is_dir()} for p in (x["packages"] or [])],
     }  # fmt: skip

@@ -114,7 +114,7 @@ function Step({ ix, kind, done, title, hint, action, children }) {
   </section>`;
 }
 
-function Work({ w, x, last, local, asking, reserves, onPatch, onArrange, onAsk, onOpen, onEdit }) {
+function Work({ w, x, last, local, asking, reserves, onPatch, onArrange, onAsk, onOpen, onEdit, onLevel }) {
   const [title, setTitle] = useState(w.title || '');
   const [desc, setDesc] = useState(w.description || '');
   useEffect(() => { setTitle(w.title || ''); }, [w.title]);
@@ -128,9 +128,11 @@ function Work({ w, x, last, local, asking, reserves, onPatch, onArrange, onAsk, 
         <button class="btn ghost sm" title="往後移" disabled=${last} onClick=${() => onArrange({ by: 1 })} style="transform:rotate(180deg)"><${Icon} name="up" size=${13} /></button>
       </div></div>
     <div class="stack gap-s">
-      <img loading="lazy" src=${w.use_edit ? `/api/edit/${w.photo_id}/render?r=saved&px=1024` : thumb(w.photo_id, true)} alt="" onClick=${onOpen} />
+      <img loading="lazy" src=${w.use_edit ? `/api/edit/${w.photo_id}/render?r=saved&px=1024&v=${w.level ? w.level.turn : 0}` : thumb(w.photo_id, true)} alt="" onClick=${onOpen} />
       <div class="row wrap gap-s"><${PrintChip} p=${w.print} />
-        <button class="btn sm" onClick=${onEdit}><${Icon} name="edit" size=${13} /> ${w.edited ? '繼續後製' : '後製與裁切'}</button></div>
+        <button class="btn sm" onClick=${onEdit} title="調整曝光與顏色、裁切，或用「轉正」和水平格線對齊地平線"><${Icon} name="edit" size=${13} /> ${w.edited ? '繼續後製' : '後製與裁切'}</button></div>
+      ${w.level && w.level.lean && html`<div class="row wrap gap-s"><span class="chip bad" title="程式量到的角度。量測只在有地平線或建築直線的照片上可靠">水平歪了約 ${Math.abs(w.level.turn).toFixed(1)}°</span>
+        <button class="btn sm primary" onClick=${onLevel}>轉正</button></div>`}
       ${w.edited && html`<div class="seg"><button class=${w.use_edit ? '' : 'on'} onClick=${() => onPatch({ use_edit: false })}>展原圖</button>
         <button class=${w.use_edit ? 'on' : ''} onClick=${() => onPatch({ use_edit: true })}>展修圖後的版本</button></div>`}
       ${w.missing && html`<div class="note bad">原始檔已經不在原本的位置</div>`}
@@ -205,6 +207,15 @@ function Exhibition({ id, onEdit, onDeleted }) {
     const r = await call('/profile/write', { use_cloud });
     if (r) toast('簡介和自述寫好了' + (r.written.tokens ? `，用了 ${n0(r.written.tokens)} tokens（只送文字）` : '') + (r.written.answered ? '。' : '。你沒有回答任何問題，所以內容很簡短。'));
   });
+  const level = async (ids) => {
+    const r = await call('/level', { photo_ids: ids });
+    if (r) toast(r.levelled.turned.length ? `轉正了 ${r.levelled.turned.length} 張，原始檔沒有變動。` : '沒有需要轉正的作品。');
+  };
+  const reframe = (use_cloud) => during(use_cloud ? 'frame' : 'frame-local', async () => {
+    const r = await call('/frame', { use_cloud });
+    if (r) toast('系列名稱和策展論述重寫好了' + (r.written.tokens ? `，用了 ${n0(r.written.tokens)} tokens（只送文字）` : '') + (r.written.chapters_kept ? '。章節名稱維持原樣。' : '。'));
+  });
+  const unframe = () => call('/frame/restore').then((r) => r && toast('已還原成重寫前的文字。'));
   const interview = () => during('interview', () => call('/profile/questions'));
   const profile = (body) => call('/profile', body, 'PUT');
   const answerProfile = (ix, a) => profile({ questions: x.profile.questions.map((q, k) => (k === ix ? { ...q, a } : q)) });
@@ -220,6 +231,7 @@ function Exhibition({ id, onEdit, onDeleted }) {
   const openWorks = (pid, mode) => { const ids = x.works.map((w) => w.photo_id); setView({ ids, index: Math.max(ids.indexOf(pid), 0), mode }); };
   const chapters = cur ? cur.chapters : [];
   const empty = x.works.filter((w) => !w.description || !w.title).length;
+  const leaning = x.works.filter((w) => w.level && w.level.lean && !w.missing);
   const frame = `${sp.frame_w}×${sp.frame_h} 公分`;
 
   return html`<div>
@@ -288,12 +300,17 @@ function Exhibition({ id, onEdit, onDeleted }) {
 
     ${x.works.length > 0 && html`<${Step} ix="3" done=${x.works.length === sp.count} title=${`作品　${x.works.length} / ${sp.count}`}
       hint="依展出順序排列。可以調整順序、用候補替換、為每張作品命名並回答拍攝背景。作品檔在最後一步輸出時才會裁成畫框的比例。">
+      <div class="note ${leaning.length ? '' : 'local'}"><b>水平檢查　</b>${leaning.length
+        ? html`量到 ${leaning.length} 張作品的水平有點歪（第 ${leaning.map((w) => w.no).join('、')} 張）。
+            <button class="btn sm primary" style="margin:0 8px" onClick=${() => level(null)}>全部轉正</button>轉正只是加一個旋轉的調整，原始檔不會被更動，之後可以在後製裡改回來。`
+        : '沒有量到明顯歪斜的作品。'}
+        <span class="small muted">　程式只在有清楚地平線或建築直線的照片上量得準，風景、水面和近拍常常量不出來。別人指出歪的那幾張，請按該作品的「後製與裁切」，打開「顯示水平格線」，用「轉正」滑桿對齊。</span></div>
       ${chapters.map((c, i) => html`<div key=${i}>
         <div class="chapter"><b>第 ${i + 1} 章　${c.title}</b><span class="small muted">${c.idea}</span></div>
         ${x.works.filter((w) => w.chapter === i).map((w) => html`<${Work} key=${w.photo_id} w=${w} x=${x} last=${w.no === x.works.length} local=${local} asking=${asking === w.photo_id}
           reserves=${x.reserves.filter((r) => r.chapter === i).concat(x.reserves.filter((r) => r.chapter !== i))}
           onPatch=${(b) => patch(w.photo_id, b)} onArrange=${(b) => arrange(w.photo_id, b)} onAsk=${() => ask(w.photo_id)}
-          onOpen=${() => openWorks(w.photo_id)} onEdit=${() => openWorks(w.photo_id, 'edit')} />`)}
+          onOpen=${() => openWorks(w.photo_id)} onEdit=${() => openWorks(w.photo_id, 'edit')} onLevel=${() => level([w.photo_id])} />`)}
         ${x.reserves.filter((r) => r.chapter === i).length > 0 && html`<div class="reserves"><span class="small muted">這一章的候補</span>
           ${x.reserves.filter((r) => r.chapter === i).map((r) => html`<div class="reserve" key=${r.photo_id}>
             <img loading="lazy" src=${thumb(r.photo_id)} alt="" onClick=${() => setView({ ids: [r.photo_id], index: 0 })} />
@@ -306,6 +323,19 @@ function Exhibition({ id, onEdit, onDeleted }) {
 
     <${Step} ix="4" kind="cloud" done=${empty === 0 && !!x.profile.bio} title="說明牌與個人簡介"
       hint="作品名稱、作品說明、個人簡介和創作自述都只用文字起草，照片不會再上傳。模型被要求不可以編造你沒說過的事，所以你回答得越多，寫出來的越像你。">
+      <div class="subbox stack gap-s"><h3>文案方向（選填）</h3>
+        <div class="field"><span>希望文字帶出什麼。例如兩個地方的對比、一段旅程的先後、某種反覆出現的東西</span>
+          <input type="text" maxlength="200" value=${sp.angle || ''} placeholder="例如：照片橫跨歐洲與亞洲，文字請帶出兩地風景與生活節奏的對比"
+            onChange=${(e) => setSpec('angle', e.target.value)} /></div>
+        ${x.regions && x.regions.by.length > 0 && html`<p class="small muted">依照片記錄的位置，展出的作品來自：${x.regions.text}。${sp.angle ? '這一行會連同方向一起交給寫文字的模型。' : ''}</p>`}
+        ${x.regions && x.regions.unknown > 0 && html`<p class="small faint">${x.regions.by.length ? '' : `展出的 ${x.regions.unknown} 張作品都沒有位置資訊。`}沒有位置資訊的作品，模型被要求不要猜它是在哪裡拍的；想讓文字提到地點，請在該作品的拍攝背景裡回答，或直接寫進上面這一欄。</p>`}
+        ${sp.angle && html`<div class="row wrap gap-s"><span class="small muted">填好之後，下面的作品說明和個人簡介重新寫一次就會帶入。系列名稱、策展論述和章節名稱可以在這裡單獨重寫，作品和順序都不變：</span>
+          <button class="btn sm" disabled=${!!busy || !cloud.has_key || !cur} onClick=${() => reframe(true)}>
+            ${busy === 'frame' ? html`<span class="spin"></span>` : html`<${Icon} name="cloud" size=${13} />`} 請 ${cloud.label || '外部模型'} 重寫系列名稱與論述</button>
+          <button class="btn ghost sm" disabled=${!!busy || !local.ok || !cur} onClick=${() => reframe(false)}>${busy === 'frame-local' ? html`<span class="spin"></span>` : ''} 改用地端模型</button>
+          ${cur && cur.frame_before && html`<button class="btn ghost sm" onClick=${unframe}>還原成重寫前</button>`}</div>`}
+        ${cur && cur.frame_before && html`<p class="small muted">目前：<b>${cur.title}</b>　${cur.statement}<br/><span class="faint">重寫前：${cur.frame_before.title}　${cur.frame_before.statement}</span></p>`}
+      </div>
       <div class="row wrap"><h3 class="grow">作品名稱與說明</h3>
         <select value=${sp.tone} onChange=${(e) => setSpec('tone', e.target.value)}>${x.tones.map((t) => html`<option value=${t}>語氣：${t}</option>`)}</select>
         <button class="btn primary" disabled=${!!busy || !cloud.has_key} onClick=${() => copy(true, false)}>

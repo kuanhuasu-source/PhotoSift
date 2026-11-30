@@ -33,7 +33,7 @@ function Slider({ label, value, min, max, step, onChange, unit = '' }) {
   </div>`;
 }
 
-export function Editor({ photo, recipe, setRecipe, contestId, onSaved }) {
+export function Editor({ photo, recipe, setRecipe, contestId, onSaved, grid, setGrid }) {
   const { status, go } = useApp();
   const [edit, setEdit] = useState(null); // { suggested, stats } from the server
   const [busy, setBusy] = useState('');
@@ -153,6 +153,7 @@ export function Editor({ photo, recipe, setRecipe, contestId, onSaved }) {
     </div>`)}
 
     <div><h3>構圖</h3>
+      ${setGrid && html`<label class="check small" style="margin-bottom:4px"><input type="checkbox" checked=${!!grid} onChange=${(e) => setGrid(e.target.checked)} />顯示水平格線，對齊地平線或建築的直線</label>`}
       <${Slider} label="轉正" min=${-10} max=${10} step=${0.1} value=${recipe.rotate || 0} onChange=${(v) => set('rotate', v)} unit="°" />
       <${Slider} label="裁左" min=${0} max=${40} step=${1} value=${Math.round(crop.left * 100)} onChange=${(v) => setCrop({ left: v / 100 })} unit="%" />
       <${Slider} label="裁右" min=${0} max=${40} step=${1} value=${Math.round((1 - crop.right) * 100)} onChange=${(v) => setCrop({ right: 1 - v / 100 })} unit="%" />
