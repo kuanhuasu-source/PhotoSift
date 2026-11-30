@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (cloud, config, contest, editing, exhibition, export, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, retouch,
+from . import (cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, retouch,
                retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
@@ -234,6 +234,12 @@ class FindIn(BaseModel):
 class StudyIn(BaseModel):
     ids: list[int] | None = None
     n: int = masters.STUDY_DEFAULT
+
+
+class GearIn(BaseModel):
+    cameras: list[str] | None = None  # None: the two bodies used most
+    notes: str = ""
+    mode: str = "cloud"               # cloud | local
 
 
 class BatchIn(BaseModel):
@@ -1161,6 +1167,26 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             "genres": shootplan.GENRES,
             "gear": shootplan.gear(ctx),
         }
+
+    @app.get("/api/gear")
+    def gear_state():
+        """The bodies and lenses in the library and how they are used, with the settings lessons written so far."""
+        return gear.state(ctx)
+
+    @app.post("/api/gear/outgoing")
+    def gear_outgoing(body: GearIn):
+        return gear.outgoing(ctx, body.cameras, body.notes)
+
+    @app.post("/api/gear/write")
+    def gear_write(body: GearIn):
+        if body.mode not in ("cloud", "local"):
+            raise HTTPException(400, "不支援的方式")
+
+        def run(job):
+            job.stage = "寫設備設定教學"
+            return gear.write(ctx, body.cameras, body.notes, body.mode, job.progress, job.cancelled)
+
+        return jobs.submit("gear_guide", "寫設備設定教學", run).to_dict()
 
     @app.get("/api/mentor/review")
     def mentor_get_review(scope: str, id: int | None = None):

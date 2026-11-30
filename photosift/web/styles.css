@@ -532,3 +532,12 @@ label.opt input { margin-top: 3px; }
 .stage .level-grid { position: absolute; inset: 18px; pointer-events: none; mix-blend-mode: difference;
   background-image: linear-gradient(rgba(255,255,255,.55) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.55) 1px, transparent 1px);
   background-size: 100% 10%, 10% 100%; }
+/* gear: the bodies owned, and a settings lesson for each */
+label.kit { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+label.kit.on { border-color: var(--accent); }
+label.kit input { margin-top: 4px; }
+table.lesson td { vertical-align: top; }
+table.lesson td.nowrap { white-space: nowrap; }
+.fix { background: var(--panel-2); border-radius: 8px; padding: 10px 14px; margin-top: 8px; }
+.fix ol, .fix ul { margin: 6px 0 0; padding-left: 22px; }
+pre.brief { white-space: pre-wrap; font-size: 12.5px; background: var(--panel-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0 0; }

@@ -144,6 +144,15 @@ CREATE TABLE IF NOT EXISTS exercises (
     created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS gear_guides (
+    camera TEXT PRIMARY KEY,    -- the body's name as the files record it; one lesson per body, the latest
+    data TEXT NOT NULL,         -- json: the lesson
+    facts TEXT,                 -- json: what was measured about this body when the lesson was written
+    notes TEXT,                 -- what the user added
+    provider TEXT, model TEXT,
+    created_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS plans (
     id INTEGER PRIMARY KEY,
     created_at REAL NOT NULL,

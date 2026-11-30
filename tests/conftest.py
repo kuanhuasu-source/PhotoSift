@@ -264,6 +264,21 @@ class FakeProvider:
                 "sequence_note": "由近到遠。", "weak": [{"no": picks[-1], "why": "和系列的色調不合"}, {"no": 999, "why": "x"}],
                 "gaps": ["少一張收尾的大景"],
             }
+        elif "base" in props and "recipes" in props:  # a settings lesson for one camera body: some of it sure, some not, some not asked for
+            import re
+
+            text = "\n".join(p for p in parts if isinstance(p, str))
+            lens = re.search(r"^鏡頭：(.+?)　", text, flags=re.M)
+            data = {"summary": "風景縮得太小，人像快門太慢。",
+                    "base": [{"setting": "ISO AUTO 最低速度 (ISO AUTO Min. SS)", "value": "1/125", "where": "選單的曝光分類", "why": "你有三成的照片低於安全快門。" * 30, "sure": "high"},
+                             {"setting": "對焦區域", "value": "追蹤：擴充定點", "where": "Fn 選單", "why": "主體常不在中央", "sure": "maybe"},
+                             {"setting": "測光模式", "value": "多重", "where": "", "why": "", "sure": None}],
+                    "fixes": [{"problem": "光圈縮得太小", "steps": ["轉到 A 模式", "把光圈轉回 f/8"]}],
+                    "recipes": [{"scene": "風景", "mode": "A", "settings": "f/8、ISO 100", "note": "有腳架時"}],
+                    "memory": "存到 MR 1。",
+                    "lenses": ([{"lens": lens.group(1), "best": "f/5.6 到 f/8", "tips": ["f/16 以後變軟"], "sure": "medium"}] if lens else [])
+                    + [{"lens": "沒用過的鏡頭", "best": "x", "tips": [], "sure": "high"}],
+                    "caveats": "選單名稱以相機為準。"}
         elif "statement" in props and "chapters" in props:  # exhibition: the series wording again, the works left as they are
             import re
 

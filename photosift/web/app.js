@@ -32,6 +32,11 @@ function jobSummary(j) {
   if (j.kind === 'exhibit_curate') return `策展完成：「${r.title}」，${r.works} 張作品分成 ${r.chapters} 個章節，另有 ${r.reserves} 張候補` + (r.tokens ? `，用了 ${n0(r.tokens)} tokens。` : '。');
   if (j.kind === 'exhibit_package') return `交件資料夾完成：${r.count} 張作品檔、說明牌簡報和海報${r.zip ? '，已另外打包成 zip' : ''}。原始檔沒有變動。`
     + (r.poster_text === false ? '這台電腦找不到中文字型，所以海報上只有照片、沒有文字。' : '');
+  if (j.kind === 'gear_guide') {
+    return (r.written.length ? `寫好了 ${r.written.join('、')} 的設定教學` : '沒有寫出教學')
+      + (r.tokens ? `，用了 ${n0(r.tokens)} tokens（只送文字）。` : '。') + (r.failed.length ? `${r.failed.map((f) => f.camera).join('、')} 沒有成功：${r.failed[0].error}` : '')
+      + (r.written.length ? '每一項都標了把握度，不確定的請對照相機或說明書。' : '');
+  }
   if (j.kind === 'retouch_batch') {
     if (!r.looked) return r.failed ? `地端模型沒有回應，${r.failed} 張都沒有提案。` : '沒有等著提案的照片。';
     return `地端模型看了 ${r.looked} 張：${r.proposed} 張提出後製` + (r.crops ? `（其中 ${r.crops} 張有裁切）` : '')
