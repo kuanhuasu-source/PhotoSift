@@ -448,7 +448,7 @@ GPT 和 Gemini 的價格來自搜尋引擎摘錄的官方定價頁（原頁面�
 |---|---|---|---|
 | Claude 訂閱 | [Claude Code](https://code.claude.com) | 在終端機執行 `claude`，輸入 `/login` | `--effort` |
 | ChatGPT 訂閱 | [Codex CLI](https://developers.openai.com/codex/cli) | 在終端機執行 `codex login`，選擇用 ChatGPT 帳號登入 | `-c model_reasoning_effort=…`。Codex 自己的預設是 `low` |
-| Google AI Pro／Ultra 訂閱 | [Antigravity CLI](https://antigravity.google/product/antigravity-cli)（`brew install --cask antigravity-cli`） | 在終端機執行 `agy`，用訂閱的 Google 帳號登入一次 | `--effort` |
+| Google AI Pro／Ultra 訂閱 | [Antigravity CLI](https://antigravity.google/product/antigravity-cli)（`brew install --cask antigravity-cli`） | 在終端機執行 `agy`，用訂閱的 Google 帳號登入一次 | `--effort`，但不是每個型號都接受（實際使用時 `gemini-4-argon` 就不接受）；被拒絕時 PhotoSift 會自動拿掉 effort 再送一次 |
 | Gemini CLI | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | 見下方說明 | 不能指定 |
 
 運作方式：PhotoSift 在背景執行該工具的非互動模式（`claude -p`、`codex exec`、`agy -p` 或 `gemini -p`），把縮小後、已移除拍攝資訊的照片放在暫存資料夾交給它，讀回它輸出的 JSON，然後刪除暫存檔。Claude Code 只被允許使用讀檔工具，Codex 以唯讀沙箱執行，Gemini CLI 以它的唯讀模式（plan）執行，Antigravity CLI 以預設模式執行（改檔案和執行指令都要有人同意，背景執行時等於一律拒絕）。

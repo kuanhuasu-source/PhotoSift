@@ -143,6 +143,11 @@ paths = re.findall(r"檔案 (\S+\.jpg)", prompt)
 assert all(os.path.isabs(f) and open(f, "rb").read(2) == b"\xff\xd8" for f in paths)  # full paths to real files
 record(tool="agy", argv=["-p", "<prompt>"] + argv[2:], prompt=prompt, files=[os.path.basename(f) for f in paths],
        cwd=os.getcwd(), api_key_visible="GEMINI_API_KEY" in os.environ or "GOOGLE_API_KEY" in os.environ)
+if mode == "noeffort" and "--effort" in argv:  # as Antigravity CLI 1.5 answered for a model with no thinking levels
+    m = argv[argv.index("--model") + 1]; e = argv[argv.index("--effort") + 1]
+    sys.stderr.write(f'error: invalid model selection (--model "{m}" --effort "{e}"): --effort is not supported for model "{m}"\n'); sys.exit(2)
+if mode == "badmodel":
+    sys.stderr.write('error: invalid model selection (--model "gemini-9"): unknown model\n'); sys.exit(2)
 if mode == "loggedout":
     sys.stderr.write("error: Sign in once with the Antigravity CLI on this machine (agy), or configure GEMINI_API_KEY "
                      "or Application Default Credentials, then try again.\n"); sys.exit(1)
@@ -330,11 +335,29 @@ def test_antigravity_cli_refers_to_photos_by_path(tools, monkeypatch):
     assert "--model" not in a and "--effort" not in a and "檢視檔案" not in tools.calls()[-1]["prompt"]
     monkeypatch.setenv("FAKE_MODE", "structured")  # a build that returns the object itself is read too
     assert plain.generate(system="s", parts=["x"], schema=SCHEMA).data["score"] == 6
-    for mode, message in (("loggedout", "Sign in once.*用訂閱 Google AI Pro"), ("error", "quota exceeded for this model"),
+    for mode, message in (("loggedout", "Sign in once.*用訂閱 Google AI Pro"), ("error", "quota exceeded for this model.*用量可能到上限"),
+                          ("badmodel", "unknown model.*換一個型號"),
                           ("denied", "沒有被允許.*view_file"), ("cutoff", "沒有答完.*print_timeout")):  # fmt: skip
         monkeypatch.setenv("FAKE_MODE", mode)
         with pytest.raises(CloudError, match=message):
             plain.generate(system="s", parts=["照片編號 3：", Img(JPEG)], schema=SCHEMA)
+    monkeypatch.setenv("FAKE_MODE", "badmodel")
+    with pytest.raises(CloudError) as e:
+        plain.generate(system="s", parts=["x"], schema=SCHEMA)
+    assert "登入" not in str(e.value)  # a wrong model is not a sign-in problem, and is not called one
+
+    # a model that takes no thinking level: the run is asked again without one, and the model is remembered
+    cli_mod.AntigravityCLIProvider.no_effort.clear()
+    monkeypatch.setenv("FAKE_MODE", "noeffort")
+    argon = cli_mod.AntigravityCLIProvider(model="gemini-4-argon", path=tools.agy, effort="medium")
+    n = len(tools.calls())
+    assert argon.generate(system="s", parts=["x"], schema=SCHEMA).data["score"] == 6
+    tried = [c["argv"] for c in tools.calls()[n:]]
+    assert len(tried) == 2 and "--effort" in tried[0] and "--effort" not in tried[1] and "gemini-4-argon" in tried[1]
+    assert argon.generate(system="s", parts=["x"], schema=SCHEMA).data["score"] == 6 and len(tools.calls()) == n + 3  # straight away next time
+    assert "gemini-4-argon" in cli_mod.AntigravityCLIProvider.no_effort
+    cli_mod.AntigravityCLIProvider.no_effort.clear()
+    monkeypatch.setenv("FAKE_MODE", "ok")
     n = len(tools.calls())
     with pytest.raises(CloudError, match="太長"):  # one argument has a size limit, so this is caught before the tool runs
         plain.generate(system="s", parts=["長" * 50_000], schema=SCHEMA)

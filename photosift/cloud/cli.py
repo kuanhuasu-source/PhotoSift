@@ -353,6 +353,7 @@ class AntigravityCLIProvider(Provider):
 
     name = "gemini"
     via = "cli"
+    no_effort: set[str] = set()  # models the tool said take no --effort; remembered so the refusal is not met again
 
     def __init__(self, model: str = "", path: str = "", effort: str = ""):
         self.model = model
@@ -387,16 +388,21 @@ class AntigravityCLIProvider(Provider):
                     "--print-timeout", f"{TIMEOUT_S // 60 - 1}m"]  # fmt: skip
             if self.model:
                 argv += ["--model", self.model]
-            if self.effort:
-                argv += ["--effort", self.effort]
-            r = _run(argv, cwd=str(folder), env=_env("agy", exe), stdin="", label="Antigravity CLI")
+            effort = self.effort if (self.model or "") not in self.no_effort else ""
+            r = _run(argv + (["--effort", effort] if effort else []), cwd=str(folder), env=_env("agy", exe), stdin="", label="Antigravity CLI")
+            said = _agy_error(r.stderr)
+            if effort and r.returncode != 0 and _effort_refused(said or r.stderr or r.stdout):
+                # Some models take no thinking level, and the tool refuses the whole run rather than ignore it: ask again without one.
+                self.no_effort.add(self.model or "")
+                r = _run(argv, cwd=str(folder), env=_env("agy", exe), stdin="", label="Antigravity CLI")
+                said = _agy_error(r.stderr)
         out = _last_json(r.stdout) or _whole_json(r.stdout)
-        said = _agy_error(r.stderr)
         if out is None:
-            raise CloudError(f"Antigravity CLI 沒有回傳結果：{said or _tail(r.stderr or r.stdout)}　{LOGIN_HINT['agy']}")
+            why = said or _tail(r.stderr or r.stdout)
+            raise CloudError(f"Antigravity CLI 沒有回傳結果：{why}" + _agy_hint(why))
         if r.returncode != 0 or str(out.get("status") or "").upper() == "ERROR" or out.get("error"):
-            why = said or out.get("error") or out.get("response") or r.stderr
-            raise CloudError(f"Antigravity CLI 回報錯誤：{_tail(str(why))}　{LOGIN_HINT['agy']}")
+            why = _tail(str(said or out.get("error") or out.get("response") or r.stderr))
+            raise CloudError(f"Antigravity CLI 回報錯誤：{why}" + _agy_hint(why))
         if out.get("finished_reason"):  # only present when the turn ended early
             raise CloudError(f"Antigravity CLI 沒有答完就結束了（{out['finished_reason']}）。可以減少一次送出的照片數量再試。")
         data = out.get("structured_output")
@@ -427,6 +433,23 @@ class AntigravityCLIProvider(Provider):
         except (OSError, subprocess.TimeoutExpired):
             return []
         return _model_names(r.stdout)
+
+
+def _effort_refused(text: str) -> bool:
+    t = (text or "").lower()
+    return "--effort" in t and ("not supported" in t or "unsupported" in t)
+
+
+def _agy_hint(why: str) -> str:
+    """What to do about an error, when it can be told from the words; the sign-in hint only for what looks like sign-in."""
+    t = (why or "").lower()
+    if "model" in t and any(w in t for w in ("invalid", "not supported", "unknown", "not found", "unavailable")):
+        return "　請到設定換一個型號，或按「更新清單」看這個帳號能用哪些型號（也可以在終端機執行 agy models）。"
+    if any(w in t for w in ("sign in", "login", "log in", "auth", "unauthenticated", "credential", "permission denied")):
+        return "　" + LOGIN_HINT["agy"]
+    if any(w in t for w in ("quota", "rate limit", "resource_exhausted", "429", "limit reached")):
+        return "　訂閱的用量可能到上限了，請稍後再試。"
+    return ""
 
 
 def _agy_error(stderr: str) -> str:
