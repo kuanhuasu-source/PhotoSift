@@ -132,6 +132,10 @@ class FakeVLM:
         if "themes" in props:  # masters collection: what the photos are about, with words to search by
             return {"themes": [{"zh": "長曝瀑布與溪流", "en": "waterfall long exposure forest"}, {"zh": "zh：市場裡的人", "en": "en: street market portrait"},
                                {"zh": "重複的", "en": "Waterfall Long Exposure Forest"}, {"zh": "只有中文", "en": "沒有英文"}]}  # fmt: skip
+        if "place" in props and "options" in props:  # where a group of photos was taken: sure only when the position says where
+            if "沒有 GPS" in user:
+                return {"place": "海邊的木棧道", "sure": "high", "question": "", "options": []}  # claims too much: must not be taken as sure
+            return {"place": "日本京都 寺院庭園", "sure": "medium", "question": "這是京都的哪一間寺院？", "options": ["金閣寺", "銀閣寺", "金閣寺", "天龍寺"]}
         if "adopt" in props:  # seminar: which of the teacher's rules it writes into its notebook, in its own words
             import re
 

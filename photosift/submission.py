@@ -153,12 +153,17 @@ def update_entry(ctx: Ctx, cid: int, pid: int, patch: dict) -> None:
 
 
 def facts(ctx: Ctx, p: dict) -> list[tuple[str, str]]:
-    """What the file itself records. Nothing here is written by a model."""
+    """What is known about where, when and with what. The place is the photographer's words, or a description the
+    model was sure enough of; a guess it was not sure of gives way to the town the position points to."""
     out = []
     if p.get("time_source") == "exif" and p.get("taken_at"):
         when = p["taken_at"].replace("T", " ")[:16]
         out.append(("拍攝時間", when + (f"（{sun.LABELS[p['light']]}）" if p.get("light") in ("golden", "blue") else "")))
-    place = ctx.db.val("SELECT place FROM events WHERE id=?", (p["event_id"],)) if p.get("event_id") else None
+    pid = p["photo_id"] if p.get("photo_id") else p.get("id")
+    row = ctx.db.one("SELECT place_desc, place_by, place_sure FROM photos WHERE id=?", (pid,)) if pid else None
+    place = row["place_desc"] if row and row["place_desc"] and (row["place_by"] == "user" or row["place_sure"] in ("high", "medium")) else None
+    if not place and p.get("event_id"):
+        place = ctx.db.val("SELECT place FROM events WHERE id=?", (p["event_id"],))
     if place:
         out.append(("拍攝地點", place))
     gear = " ".join(x for x in (p.get("camera"), p.get("lens")) if x)

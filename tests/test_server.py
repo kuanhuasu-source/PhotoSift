@@ -75,7 +75,7 @@ def test_browse_and_listing(client):
 def test_pick_reject_and_best_frame(client):
     analyse(client)
     pid = client.get("/api/photos", params={"limit": 1}).json()["items"][0]["id"]
-    assert client.patch(f"/api/photos/{pid}", json={"flag": "pick", "rating": 4}).json() == {"id": pid, "rating": 4, "flag": "pick"}
+    assert client.patch(f"/api/photos/{pid}", json={"flag": "pick", "rating": 4}).json() == {"id": pid, "rating": 4, "flag": "pick", "place_desc": None, "place_by": None}
     assert client.get("/api/photos", params={"flag": "pick"}).json()["total"] == 1
     assert client.patch(f"/api/photos/{pid}", json={"flag": ""}).json()["flag"] is None
     assert client.patch(f"/api/photos/{pid}", json={"flag": "delete"}).status_code == 400

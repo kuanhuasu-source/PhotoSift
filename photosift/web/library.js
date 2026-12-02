@@ -321,6 +321,11 @@ export function PhotoViewer({ ids, index, onClose, onPatch, startMode = 'info', 
             <span>時間</span><span>${fmtDate(p.taken_at)}${p.time_source === 'mtime' ? '（檔案時間）' : ''}</span>
             ${p.light && html`<span>光線時段</span><span>${({ night: '夜晚', blue: '藍調時刻', golden: '黃金時刻', day: '白天' })[p.light]}${p.sun_elev != null ? `（太陽高度 ${Math.round(p.sun_elev)}°）` : ''}</span>`}
             ${p.event_title && html`<span>事件</span><span>${p.event_title}</span>`}
+            <span>地點</span><span><input type="text" class="place-in" placeholder="還沒有地點描述" value=${p.place_desc || ''} key=${p.id}
+              title=${p.place_by === 'user' ? '你寫的' : p.place_desc ? `地端模型寫的（把握：${({ high: '高', medium: '中', low: '低' })[p.place_sure] || '—'}），可以直接改` : '可以直接寫，按 Enter 儲存'}
+              onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()}
+              onBlur=${(e) => e.target.value.trim() !== (p.place_desc || '') && patch({ place: e.target.value.trim() }).then(() => load(p.id))} />
+              ${p.place_desc && p.place_by !== 'user' ? html`<span class="small faint">　模型寫的</span>` : ''}</span>
             <span>主題</span><span>${p.category_label || '—'}${p.category_top && p.category_top[1] ? `、${CATS[p.category_top[1][0]] || ''}` : ''}</span>
             ${p.camera && html`<span>相機</span><span>${p.camera}${p.lens ? `　${p.lens}` : ''}</span>`}
             ${exposure && html`<span>曝光</span><span>${exposure}</span>`}

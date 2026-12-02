@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, retouch,
+from . import (cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, places, retouch,
                retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
@@ -51,6 +51,17 @@ class FolderIn(BaseModel):
 class PhotoPatch(BaseModel):
     rating: int | None = None
     flag: str | None = None  # "pick" | "reject" | "" to clear
+    place: str | None = None  # where it was taken, in the photographer's words; "" clears it
+
+
+class PlacesIn(BaseModel):
+    scope: str = "picks"     # picks | all
+    limit: int = 0           # groups this time; 0 for all that are waiting
+    redo: bool = False
+
+
+class AnswerIn(BaseModel):
+    text: str | None = None  # None or "": keep the model's guess
 
 
 class KeyIn(BaseModel):
@@ -513,7 +524,7 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
                         scores[int(ids[i])] = float(sims[i])
         like = f"%{q}%"
         # Literal matches also cover what the local model recorded: subject, lighting, composition, mood.
-        for r in ctx.db.all("SELECT id FROM photos WHERE caption LIKE ? OR vlm LIKE ? OR filename LIKE ? LIMIT 400", (like, like, like)):
+        for r in ctx.db.all("SELECT id FROM photos WHERE caption LIKE ? OR vlm LIKE ? OR filename LIKE ? OR place_desc LIKE ? LIMIT 400", (like, like, like, like)):
             scores[r["id"]] = scores.get(r["id"], 0.0) + 1.0
         return sorted(scores.items(), key=lambda kv: -kv[1])[:limit]
 
@@ -575,7 +586,28 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             if body.flag not in ("pick", "reject", ""):
                 raise HTTPException(400, "flag 只能是 pick、reject 或空字串")
             ctx.db.run("UPDATE photos SET flag=? WHERE id=?", (body.flag or None, pid))
-        return dict(ctx.db.one("SELECT id, rating, flag FROM photos WHERE id=?", (pid,)))
+        if body.place is not None:
+            places.set_place(ctx, pid, body.place)
+        return dict(ctx.db.one("SELECT id, rating, flag, place_desc, place_by FROM photos WHERE id=?", (pid,)))
+
+    @app.get("/api/places")
+    def places_state(scope: str = "picks"):
+        return {"plan": places.plan(ctx, "all" if scope == "all" else "picks"), "questions": places.questions(ctx), "recent": places.recent(ctx)}
+
+    @app.post("/api/places/describe")
+    def places_describe(body: PlacesIn):
+        def run(job):
+            job.stage = "判斷拍攝地點"
+            return places.describe(ctx, job, "all" if body.scope == "all" else "picks", max(0, body.limit), body.redo)
+
+        return jobs.submit("places", "判斷拍攝地點", run).to_dict()
+
+    @app.post("/api/places/questions/{qid}")
+    def places_answer(qid: int, body: AnswerIn):
+        try:
+            return places.answer(ctx, qid, body.text)
+        except KeyError:
+            raise HTTPException(404, "找不到這個問題")
 
     @app.post("/api/groups/{gid}/best/{pid}")
     def set_best(gid: int, pid: int):

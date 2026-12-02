@@ -144,6 +144,18 @@ CREATE TABLE IF NOT EXISTS exercises (
     created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS place_questions (
+    id INTEGER PRIMARY KEY,
+    gkey TEXT NOT NULL,         -- which group of photos: the outing and the spot
+    photo_ids TEXT NOT NULL,    -- json: every photo the answer applies to
+    shown TEXT,                 -- json: the ones shown with the question
+    guess TEXT, near TEXT,      -- the model's description, and the town the position points to
+    question TEXT NOT NULL, options TEXT,
+    status TEXT NOT NULL DEFAULT 'open',    -- open | answered | skipped
+    answer TEXT,
+    created_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS gear_guides (
     camera TEXT PRIMARY KEY,    -- the body's name as the files record it; one lesson per body, the latest
     data TEXT NOT NULL,         -- json: the lesson
@@ -264,6 +276,9 @@ CREATE TABLE IF NOT EXISTS cloud_calls (
 MIGRATIONS = {
     "photos": {
         "tz_offset": "INTEGER",                   # minutes east of UTC, when the camera recorded it
+        "place_desc": "TEXT",                     # where it was taken, in words: the model's or the photographer's
+        "place_by": "TEXT",                       # model | user; what the user wrote is never overwritten
+        "place_sure": "TEXT",                     # high | medium | low, how sure the model was of the exact spot
         "vlm_kb": "TEXT",                         # fingerprint of the notebook rules the annotation was made with; NULL or '' is none
         "sun_elev": "REAL",                       # degrees above the horizon at capture
         "light": "TEXT",                          # night | blue | golden | day

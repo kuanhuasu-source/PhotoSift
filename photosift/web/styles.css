@@ -541,3 +541,9 @@ table.lesson td.nowrap { white-space: nowrap; }
 .fix { background: var(--panel-2); border-radius: 8px; padding: 10px 14px; margin-top: 8px; }
 .fix ol, .fix ul { margin: 6px 0 0; padding-left: 22px; }
 pre.brief { white-space: pre-wrap; font-size: 12.5px; background: var(--panel-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0 0; }
+/* places: a question about where a group of photos was taken */
+.pq { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+.pq .minis { display: flex; gap: 6px; flex: none; }
+.pq .minis img { width: 112px; height: 76px; object-fit: cover; border-radius: 5px; cursor: pointer; }
+input.place-in { width: 100%; background: transparent; border: 1px solid transparent; padding: 2px 4px; color: inherit; font: inherit; border-radius: 4px; }
+input.place-in:hover, input.place-in:focus { border-color: var(--line); background: var(--panel-2); }
