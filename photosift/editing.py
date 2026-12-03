@@ -27,7 +27,19 @@ PARAMS: dict[str, tuple[float, float, float]] = {
     "sharpen": (0, 100, 0),
     "vignette": (-100, 100, 0),       # negative darkens the corners
     "rotate": (-10.0, 10.0, 0.0),     # degrees, positive turns the picture clockwise
+    # tone and colour grading
+    "blacks": (-100, 100, 0),         # positive lifts the black point (a faded, matte look), negative deepens it
+    "whites": (-100, 100, 0),         # positive brightens the top end, negative holds it down
+    "midtones": (-100, 100, 0),       # brightens or darkens the middle without moving black and white
+    "sh_amt": (0, 100, 0), "mid_amt": (0, 100, 0), "hi_amt": (0, 100, 0),  # how strongly shadows, mid-tones, highlights are tinted
+    "balance": (-100, 100, 0),        # moves the line between shadows and highlights
+    "grain": (0, 100, 0),
 }  # fmt: skip
+# The hue each tint goes towards, in degrees. Kept only when its amount is set.
+HUES = {"sh_hue": "sh_amt", "mid_hue": "mid_amt", "hi_hue": "hi_amt"}
+# Eight hue bands for per-colour adjustments: name -> centre in degrees.
+BANDS = {"red": 0, "orange": 30, "yellow": 60, "green": 120, "aqua": 180, "blue": 225, "purple": 270, "magenta": 320}
+BAND_WIDTH = 40.0
 CROP_KEYS = ("left", "top", "right", "bottom")  # fractions 0..1 of the kept area's edges
 MIN_CROP = 0.3  # never keep less than this share of either side
 
@@ -47,6 +59,25 @@ def clean(recipe: dict | None) -> dict:
         v = round(v, 2) if k in ("exposure", "rotate") else round(v)
         if v != neutral:
             out[k] = v
+    for hue, amt in HUES.items():
+        if amt in out:
+            try:
+                out[hue] = round(float(recipe.get(hue, 0)) % 360)
+            except (TypeError, ValueError):
+                out[hue] = 0
+    hsl = recipe.get("hsl")
+    if isinstance(hsl, dict):
+        bands = {}
+        for name, v in hsl.items():
+            if name in BANDS and isinstance(v, (list, tuple)) and len(v) == 3:
+                try:
+                    hsl3 = [int(round(min(max(float(x), -100), 100))) for x in v]
+                except (TypeError, ValueError):
+                    continue
+                if any(hsl3):
+                    bands[name] = hsl3
+        if bands:
+            out["hsl"] = bands
     if recipe.get("bw"):
         out["bw"] = True
     c = recipe.get("crop")
@@ -237,6 +268,8 @@ def render(im: Image.Image, recipe: dict | None) -> Image.Image:
         if "saturation" in r:
             a = lum + (a - lum) * (1.0 + r["saturation"] / 100.0)
 
+    a = grade(a, r)
+
     if "vignette" in r:
         h, w = a.shape[:2]
         x2 = ((np.arange(w, dtype=np.float32) - w / 2) / (w / 2)) ** 2
@@ -251,6 +284,83 @@ def render(im: Image.Image, recipe: dict | None) -> Image.Image:
     if icc:
         out.info["icc_profile"] = icc  # the edit stays in the original's colour space
     return out
+
+
+def hue_vector(deg: float) -> np.ndarray:
+    """A colour of the given hue with no brightness of its own: adding it tints without lightening or darkening."""
+    h = math.radians(deg)
+    c = np.array([math.cos(h), math.cos(h - 2 * math.pi / 3), math.cos(h + 2 * math.pi / 3)], dtype=np.float32)
+    c = c - float(c @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32))
+    return c / max(float(np.abs(c).max()), 1e-6)
+
+
+def _hsv(a: np.ndarray):
+    mx, mn = a.max(axis=2), a.min(axis=2)
+    d = mx - mn
+    r_, g_, b_ = a[..., 0], a[..., 1], a[..., 2]
+    safe = np.where(d > 1e-6, d, 1.0)
+    h = np.where(mx == r_, ((g_ - b_) / safe) % 6, np.where(mx == g_, (b_ - r_) / safe + 2, (r_ - g_) / safe + 4)) * 60.0
+    h = np.where(d > 1e-6, h, 0.0)
+    s = np.where(mx > 1e-6, d / np.maximum(mx, 1e-6), 0.0)
+    return h, s, mx
+
+
+def _rgb(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> np.ndarray:
+    h6 = (h % 360.0) / 60.0
+    c = v * s
+    x = c * (1 - np.abs(h6 % 2 - 1))
+    m = v - c
+    z = np.zeros_like(h6)
+    i = np.floor(h6).astype(np.int32) % 6
+    r_ = np.choose(i, [c, x, z, z, x, c])
+    g_ = np.choose(i, [x, c, c, x, z, z])
+    b_ = np.choose(i, [z, z, x, c, c, x])
+    return np.stack([r_ + m, g_ + m, b_ + m], axis=2)
+
+
+def band_weight(h: np.ndarray, centre: float) -> np.ndarray:
+    d = np.abs(((h - centre) + 180.0) % 360.0 - 180.0)
+    return np.clip(1.0 - d / BAND_WIDTH, 0.0, 1.0) ** 1.5
+
+
+def grade(a: np.ndarray, r: dict) -> np.ndarray:
+    """Tone and colour grading on a display-referred image: black and white points, mid-tones, three-way tint,
+    per-colour hue, saturation and lightness, and grain. Each step is skipped when its keys are absent."""
+    if any(k in r for k in ("blacks", "whites", "midtones")):
+        a = np.clip(a, 0.0, 1.0)
+        if "midtones" in r:
+            a = a ** (2.0 ** (-r["midtones"] / 100.0 * 0.6))
+        if "whites" in r:
+            a = a * (1.0 + 0.12 * r["whites"] / 100.0)
+        if "blacks" in r:
+            b = r["blacks"] / 100.0
+            a = b * 0.12 + a * (1.0 - b * 0.12) if b > 0 else np.clip((a + b * 0.08) / (1.0 + b * 0.08), 0.0, None)
+    if "hsl" in r and not r.get("bw"):
+        h, s, v = _hsv(np.clip(a, 0.0, 1.0))
+        dh, ds, dl = (np.zeros_like(h) for _ in range(3))
+        for name, (bh, bs, bl) in r["hsl"].items():
+            w = band_weight(h, BANDS[name]) * np.clip(s * 4.0, 0.0, 1.0)  # greys have no colour to adjust
+            dh += w * bh / 100.0 * 30.0
+            ds += w * bs / 100.0
+            dl += w * bl / 100.0
+        s = np.clip(s * (1.0 + ds), 0.0, 1.0)
+        v = np.clip(v * (1.0 + 0.35 * dl * np.clip(s * 2.0, 0.0, 1.0)), 0.0, 1.0)
+        a = _rgb(h + dh, s, v)
+    if any(k in r for k in ("sh_amt", "mid_amt", "hi_amt")):
+        lum = np.clip(_luma(a), 0.0, 1.0)
+        shift = r.get("balance", 0) / 100.0 * 0.25
+        ws = np.clip(1.0 - (lum + shift) / 0.55, 0.0, 1.0) ** 1.5
+        wh = np.clip((lum + shift - 0.45) / 0.55, 0.0, 1.0) ** 1.5
+        wm = np.clip(1.0 - ws - wh, 0.0, 1.0)
+        for amt, hue, w in (("sh_amt", "sh_hue", ws), ("mid_amt", "mid_hue", wm), ("hi_amt", "hi_hue", wh)):
+            if amt in r:
+                a = a + (w * r[amt] / 100.0 * 0.22)[..., None] * hue_vector(r.get(hue, 0))
+    if "grain" in r:
+        h_, w_ = a.shape[:2]
+        rng = np.random.default_rng(1234)  # the same grain every time the picture is drawn
+        n = rng.standard_normal((h_, w_)).astype(np.float32)
+        a = a + (n * r["grain"] / 100.0 * 0.045)[..., None]
+    return a
 
 
 def tone_stats(im: Image.Image) -> dict:

@@ -9,3 +9,8 @@ build/
 /samples/
 /.photosift-dev/
 /PhotoSift.app/
+.env
+.env.*
+*.db
+*.db-*
+.doc-shots/

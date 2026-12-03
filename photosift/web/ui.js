@@ -83,6 +83,7 @@ const P = {
   sift: 'M3 5h18l-7 8v6l-4 2v-8L3 5z',
   frame: 'M3 4h18v16H3zM7 8h10v8H7z',
   cap: 'M2 9l10-5 10 5-10 5-10-5zM6 11.2V16c0 1.6 2.8 3 6 3s6-1.4 6-3v-4.8M22 9v6',
+  palette: 'M12 3a9 9 0 100 18c1.1 0 1.6-.8 1.6-1.6 0-1.2-1-1.4-1-2.4 0-.9.7-1.6 1.6-1.6H16a5 5 0 005-5c0-4-4-7.4-9-7.4zM7.5 12a1 1 0 100-.1M10 8a1 1 0 100-.1M14.5 8a1 1 0 100-.1',
 };
 export function Icon({ name, size = 16 }) {
   return html`<svg width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d=${P[name]} /></svg>`;

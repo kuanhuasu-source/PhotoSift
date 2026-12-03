@@ -5,6 +5,7 @@ import { Contests } from './contest.js';
 import { Settings } from './settings.js';
 import { Mentor } from './mentor.js';
 import { Exhibitions } from './exhibition.js';
+import { ToneMaster } from './tone.js';
 
 function parseHash() {
   const [view = 'library', arg] = location.hash.replace(/^#\/?/, '').split('/');
@@ -32,6 +33,7 @@ function jobSummary(j) {
   if (j.kind === 'exhibit_curate') return `策展完成：「${r.title}」，${r.works} 張作品分成 ${r.chapters} 個章節，另有 ${r.reserves} 張候補` + (r.tokens ? `，用了 ${n0(r.tokens)} tokens。` : '。');
   if (j.kind === 'exhibit_package') return `交件資料夾完成：${r.count} 張作品檔、說明牌簡報和海報${r.zip ? '，已另外打包成 zip' : ''}。原始檔沒有變動。`
     + (r.poster_text === false ? '這台電腦找不到中文字型，所以海報上只有照片、沒有文字。' : '');
+  if (j.kind === 'tone_batch') return r.cancelled ? '已取消。' : `用「${r.template}」替 ${r.proposed} 張照片列出了提案` + (r.failed ? `，${r.failed} 張失敗` : '') + '。在「調色大師」逐張或全部採用，還沒有套用到任何照片。';
   if (j.kind === 'places') {
     if (!r.groups) return r.failed ? `地端模型沒有回應，${r.failed} 組都沒有判斷。` : '沒有需要判斷地點的照片。';
     return `判斷了 ${r.groups} 組照片的地點` + (r.asked ? `，其中 ${r.asked} 組沒把握，在「整理 → 地點」等你回答` : '') + (r.failed ? `，${r.failed} 組失敗` : '')
@@ -143,7 +145,7 @@ function App() {
 
   const ctx = { status, refresh, go, openLibrary, startJob, jobTick, running };
   const nav = [['library', '圖庫', 'grid'], ['organize', '整理', 'layers'], ['contest', '比賽選片', 'trophy'], ['exhibit', '展覽', 'frame'], ['mentor', '大師', 'cap'],
-    ['settings', '設定', 'gear']];
+    ['tone', '調色大師', 'palette'], ['settings', '設定', 'gear']];
   const s = status || {};
   const local = s.local || {};
   const cloud = s.cloud || {};
@@ -173,6 +175,7 @@ function App() {
         ${route.view === 'contest' && html`<${Contests} id=${route.arg ? +route.arg : null} />`}
         ${route.view === 'exhibit' && html`<${Exhibitions} id=${route.arg ? +route.arg : null} />`}
         ${route.view === 'mentor' && html`<${Mentor} arg=${route.arg || 'habits'} />`}
+        ${route.view === 'tone' && html`<${ToneMaster} />`}
         ${route.view === 'settings' && html`<${Settings} />`}
       </main>
       <${JobBar} job=${s.job} />

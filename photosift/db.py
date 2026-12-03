@@ -156,6 +156,21 @@ CREATE TABLE IF NOT EXISTS place_questions (
     created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tone_templates (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL, note TEXT,
+    photo_ids TEXT NOT NULL,    -- json: the photos the look was learned from
+    recipe TEXT,                -- json: the adjustments of the first of them that was edited here, to copy like a preset
+    features TEXT NOT NULL,     -- json: the look, measured
+    created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tone_uses (
+    id INTEGER PRIMARY KEY,
+    photo_id INTEGER, template TEXT NOT NULL, category TEXT,
+    created_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS gear_guides (
     camera TEXT PRIMARY KEY,    -- the body's name as the files record it; one lesson per body, the latest
     data TEXT NOT NULL,         -- json: the lesson

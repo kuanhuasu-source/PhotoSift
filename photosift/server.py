@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, places, retouch,
-               retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, wizard)  # fmt: skip
+               retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, tone, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
 from .db import photo_dict
@@ -245,6 +245,37 @@ class FindIn(BaseModel):
 class StudyIn(BaseModel):
     ids: list[int] | None = None
     n: int = masters.STUDY_DEFAULT
+
+
+class TemplateIn(BaseModel):
+    name: str = ""
+    photo_ids: list[int] = []
+    note: str = ""
+
+
+class TemplatePatch(BaseModel):
+    name: str | None = None
+    note: str | None = None
+
+
+class ToneIn(BaseModel):
+    photo_id: int
+    key: str = ""
+    keys: list[str] = []
+    strength: float = 0.8
+    mode: str = "style"       # style: learn the look | copy: the template photo's own adjustments
+    correct: bool = True      # correct the photo's own light first
+    current: dict | None = None  # the edit as it stands in the editor, saved or not
+    use_model: bool = True
+
+
+class ToneBatchIn(BaseModel):
+    key: str
+    scope: str = "picks"      # picks | all | exhibition
+    exhibition_id: int | None = None
+    strength: float = 0.8
+    mode: str = "style"
+    correct: bool = True
 
 
 class GearIn(BaseModel):
@@ -479,6 +510,8 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
                 params.append(q[key])
         if q.get("best") == "1":
             where.append("p.is_best=1")
+        if q.get("edited") == "1":
+            where.append("EXISTS (SELECT 1 FROM edits e WHERE e.photo_id=p.id AND e.recipe IS NOT NULL)")
         if q.get("flag") in ("pick", "reject"):
             where.append("p.flag=?")
             params.append(q["flag"])
@@ -1465,6 +1498,80 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             return retouch_seminar.adopt(ctx, sid, body.photo_id, body.version)
         except KeyError:
             raise HTTPException(404, "找不到這個版本")
+
+    # ------------------------------------------------------------- colour master
+
+    def _tone(fn):
+        try:
+            return fn()
+        except KeyError:
+            raise HTTPException(404, "找不到這個色調範本")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/tone")
+    def tone_state():
+        return {"templates": [tone.public(t) for t in tone.templates(ctx)], **tone.listing(ctx),
+                "exhibitions": [{"id": r["id"], "name": r["name"]} for r in ctx.db.all("SELECT id, name FROM exhibitions ORDER BY id DESC")]}  # fmt: skip
+
+    @app.post("/api/tone/templates")
+    def tone_create(body: TemplateIn):
+        return _tone(lambda: tone.public(tone.create(ctx, body.name, body.photo_ids, body.note)))
+
+    @app.patch("/api/tone/templates/{tid}")
+    def tone_rename(tid: int, body: TemplatePatch):
+        return _tone(lambda: tone.public(tone.update(ctx, tid, body.name, body.note)))
+
+    @app.delete("/api/tone/templates/{tid}")
+    def tone_delete(tid: int):
+        tone.delete(ctx, tid)
+        return {"ok": True}
+
+    @app.post("/api/tone/apply")
+    def tone_apply(body: ToneIn):
+        """The edit a template would give a photo. Nothing is saved: the editor shows it and the user keeps it or not."""
+        _photo_or_404(body.photo_id)
+        return _tone(lambda: tone.propose(ctx, body.photo_id, body.key, body.strength, body.mode, body.correct, body.current))
+
+    @app.post("/api/tone/used")
+    def tone_used(body: ToneIn):
+        tone.record(ctx, body.photo_id, body.key)
+        return {"ok": True}
+
+    @app.post("/api/tone/recommend")
+    def tone_recommend(body: ToneIn):
+        _photo_or_404(body.photo_id)
+        return tone.recommend(ctx, body.photo_id, use_model=body.use_model, strength=body.strength)
+
+    @app.post("/api/tone/judge")
+    def tone_judge(body: ToneIn):
+        """The external model scores the photo as it is and with each template, blind. Costs tokens."""
+        _photo_or_404(body.photo_id)
+        if not body.keys:
+            raise HTTPException(400, "請至少選一個色調")
+        try:
+            return tone.judge(ctx, body.photo_id, body.keys, body.strength)
+        except CloudError as e:
+            raise HTTPException(502, str(e))
+
+    @app.post("/api/tone/batch")
+    def tone_batch(body: ToneBatchIn):
+        ids = tone.scope_ids(ctx, body.scope, body.exhibition_id)
+        _tone(lambda: tone.get(ctx, body.key))
+
+        def run(job):
+            job.stage = "套用色調"
+            return tone.batch(ctx, job, body.key, ids, body.strength, body.mode, body.correct)
+
+        return jobs.submit("tone_batch", "套用色調", run).to_dict()
+
+    @app.post("/api/tone/decide")
+    def tone_decide(body: DecideIn):
+        return _tone(lambda: tone.decide(ctx, body.ids, body.action))
+
+    @app.get("/api/tone/consistency/{xid}")
+    def tone_consistency(xid: int):
+        return tone.consistency(ctx, xid)
 
     # ---------------------------------------------------------- batch retouch
 
