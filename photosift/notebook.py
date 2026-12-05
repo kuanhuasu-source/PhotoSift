@@ -72,24 +72,37 @@ def clean(rules) -> list[dict]:
 
 def _row(r) -> dict:
     return {"id": r["id"], "rules": clean(json.loads(r["rules"])), "reflection": r["reflection"] or "", "source": r["source"],
-            "created_at": r["created_at"], "seminar_id": r["seminar_id"], "active": bool(r["active"])}  # fmt: skip
+            "created_at": r["created_at"], "seminar_id": r["seminar_id"], "active": bool(r["active"]), "model": r["model"]}  # fmt: skip
 
 
 def current(ctx: Ctx, kind: str = "judge") -> dict:
     """The version in use: {id, rules, reflection, source, created_at, seminar_id}. Empty before the first one."""
     r = ctx.db.one("SELECT * FROM knowledge WHERE active=1 AND kind=? ORDER BY id DESC LIMIT 1", (kind,))
     if r is None:
-        return {"id": None, "rules": [], "reflection": "", "source": None, "created_at": None, "seminar_id": None, "active": True}
+        return {"id": None, "rules": [], "reflection": "", "source": None, "created_at": None, "seminar_id": None, "active": True, "model": None}
     return _row(r)
 
 
-def save(ctx: Ctx, rules, reflection: str = "", source: str = "user", seminar_id: int | None = None, kind: str = "judge") -> dict:
-    """A new version, put in use."""
+def in_use(ctx: Ctx) -> str:
+    """The on-device model the notebooks are being written for: the one that judges and retouches."""
+    return ctx.settings.local.judge_model or ctx.settings.local.model
+
+
+def save(ctx: Ctx, rules, reflection: str = "", source: str = "user", seminar_id: int | None = None, kind: str = "judge",
+         model: str | None = None) -> dict:  # fmt: skip
+    """A new version, put in use. It remembers which on-device model was in use, the one its lessons came from."""
     with ctx.db.tx() as c:
         c.execute("UPDATE knowledge SET active=0 WHERE kind=?", (kind,))
-        c.execute("INSERT INTO knowledge(created_at, seminar_id, rules, reflection, source, active, kind) VALUES (?,?,?,?,?,1,?)",
-                  (time.time(), seminar_id, json.dumps(clean(rules), ensure_ascii=False), reflection.strip()[:600], source, kind))  # fmt: skip
+        c.execute("INSERT INTO knowledge(created_at, seminar_id, rules, reflection, source, active, kind, model) VALUES (?,?,?,?,?,1,?,?)",
+                  (time.time(), seminar_id, json.dumps(clean(rules), ensure_ascii=False), reflection.strip()[:600], source, kind,
+                   model or in_use(ctx)))  # fmt: skip
     return current(ctx, kind)
+
+
+def for_model(ctx: Ctx, kind: str, model: str) -> dict | None:
+    """The newest version written while this model was in use, if there is one."""
+    r = ctx.db.one("SELECT * FROM knowledge WHERE kind=? AND model=? ORDER BY id DESC LIMIT 1", (kind, model))
+    return _row(r) if r else None
 
 
 def versions(ctx: Ctx, kind: str = "judge") -> list[dict]:

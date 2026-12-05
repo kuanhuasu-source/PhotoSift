@@ -257,6 +257,7 @@ class BenchIn(BaseModel):
 class BenchApply(BaseModel):
     annotator: str | None = None
     judge: str | None = None
+    notebooks: bool = False  # also switch to the notebooks written for the judging model, where it has them
 
 
 class TemplateIn(BaseModel):
@@ -1518,6 +1519,11 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         return {**bench.candidates(ctx), "history": bench.history(ctx), "teachers": [t["name"] for t in seminar._panel(ctx)],
                 "default_photos": bench.PHOTOS, "max_models": bench.MAX_MODELS, "variants": bench.variants(ctx)}  # fmt: skip
 
+    @app.get("/api/bench/flow")
+    def bench_flow():
+        """The setup, step by step: what is done, what comes next, and the settings in use with what backs them."""
+        return bench.flow(ctx)
+
     @app.post("/api/bench/outgoing")
     def bench_outgoing(body: BenchIn):
         ids = body.photo_ids or bench.pick(ctx, max(4, min(body.n, bench.MAX_PHOTOS)))
@@ -1546,7 +1552,7 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         for m in (body.annotator, body.judge):
             if m and m not in names:
                 raise HTTPException(400, f"沒有安裝模型 {m}")
-        return bench.apply(ctx, body.annotator, body.judge)
+        return bench.apply(ctx, body.annotator, body.judge, body.notebooks)
 
     # ------------------------------------------------------------- colour master
 

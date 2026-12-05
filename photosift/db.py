@@ -314,7 +314,7 @@ MIGRATIONS = {
         "heading": "REAL",                        # compass direction the camera pointed, degrees from north
         "tilt": "REAL",                           # measured lean of the horizon in degrees; NULL until measured
     },
-    "knowledge": {"kind": "TEXT NOT NULL DEFAULT 'judge'"},
+    "knowledge": {"kind": "TEXT NOT NULL DEFAULT 'judge'", "model": "TEXT"},  # model: the on-device model in use when the version was written
     "contest_scores": {"triage": "TEXT", "local_look": "TEXT", "teacher_look": "TEXT", "final_look": "TEXT"},         # json: what the external model said on the contact sheet
     "contests": {"submission": "TEXT"},           # json: packaging settings and a log of packages built
     "cloud_calls": {"photos": "INTEGER NOT NULL DEFAULT 0"},  # photos shown, counting each tile of a contact sheet

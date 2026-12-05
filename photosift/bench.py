@@ -222,7 +222,7 @@ def rate_captions(ctx: Ctx, lead: dict, runs: dict, ids: list[int], step) -> dic
             for r in p.get("ratings") or [] if isinstance(p, dict) else []:
                 arm = keys.get(p.get("id"), {}).get(str(r.get("letter", "")).strip().upper()[:1])
                 if arm:
-                    ratings[arm].append({"accuracy": local_vlm.clamp_score(r.get("accuracy"), 1, 5), "detail": local_vlm.clamp_score(r.get("detail"), 1, 5),
+                    ratings[arm].append({"pid": p.get("id"), "accuracy": local_vlm.clamp_score(r.get("accuracy"), 1, 5), "detail": local_vlm.clamp_score(r.get("detail"), 1, 5),
                                          "invented": r.get("invented") is True, "note": str(r.get("note") or "").strip()[:160]})  # fmt: skip
     return ratings
 
@@ -272,7 +272,7 @@ def judge_edits(ctx: Ctx, lead: dict, runs: dict, ids: list[int], step) -> dict:
                 if where[n][0] == pid:
                     for arm in where[n][1]:
                         if arm != "orig":
-                            gains[arm].append(s - orig)
+                            gains[arm].append({"pid": pid, "gain": s - orig})
     return gains
 
 
@@ -305,11 +305,141 @@ def table(runs: dict, ref: dict, ratings: dict, gains: dict, sizes: dict) -> lis
                             "sec": _mean(x["sec"] for _, x in j), "failed": sum("error" in x for _, x in j), "n": len(j)}  # fmt: skip
         e = [r["retouch"] for _, r in rs if "retouch" in r]
         if e:
-            g = gains.get((m, v)) or []
+            g = [x["gain"] for x in gains.get((m, v)) or []]
             row["retouch"] = {"gain": _mean(g), "better": sum(x > 0 for x in g), "worse": sum(x < 0 for x in g), "judged": len(g),
                               "sec": _mean(x["sec"] for x in e), "failed": sum("error" in x for x in e), "n": len(e)}  # fmt: skip
         rows.append(row)
     return rows
+
+
+# ----------------------------------------------------------- numbers to compare by
+#
+# Each job gets a score from 0 to 100, on the same footing for every model, so the gaps can be read at a glance:
+#
+# - 標註: accuracy weighs 70%, detail 30%, scaled from 1-5 to 0-100; a description that names something not in the
+#   photo loses 30 points; one the model failed to write is 0.
+# - 評審: 70% how alike the photos are ranked (Spearman, below 0 counts as 0) and 30% how close the numbers are
+#   (a point apart on average costs 10%, three points or more costs it all), times the share of usable answers.
+# - 後製: 50 is the untouched photo; every point the edit gains or loses against it moves the score 10.
+#
+# A score from 24 photos is not exact. The photos are drawn again at random, with replacement, many times, and the
+# score recomputed each time: the middle 95% of what comes out is the range shown. Two models are told apart only when
+# the better one comes out ahead in at least 95% of the same draws; otherwise they are "about the same".
+
+BOOT = 600
+PHOTOS_TO_DO = 2500  # how long a library of this size would take, to make the speed concrete
+
+
+def _ann_points(runs: dict, ratings: dict, arm: tuple) -> dict[int, float]:
+    out: dict[int, float] = {}
+    for pid, r in runs[arm[0]][arm[1]].items():
+        if "error" in (r.get("annotate") or {}):
+            out[pid] = 0.0
+    for x in ratings.get(arm) or []:
+        if x.get("pid") is not None:
+            v = (0.7 * x["accuracy"] + 0.3 * x["detail"] - 1) / 4 * 100 - (30 if x["invented"] else 0)
+            out[x["pid"]] = max(0.0, min(100.0, v))
+    return out
+
+
+def _edit_points(runs: dict, gains: dict, arm: tuple) -> dict[int, float]:
+    out = {pid: 50.0 for pid, r in runs[arm[0]][arm[1]].items() if "error" in (r.get("retouch") or {})}  # no edit: no better than before
+    for x in gains.get(arm) or []:
+        out[x["pid"]] = max(0.0, min(100.0, 50 + 10 * x["gain"]))
+    return out
+
+
+def _mean_of(points: dict[int, float]):
+    def stat(sample: list[int]) -> float | None:
+        xs = [points[p] for p in sample if p in points]
+        return statistics.fmean(xs) if xs else None
+
+    return stat
+
+
+def _judge_stat(runs: dict, ref: dict, arm: tuple):
+    answers = {pid: r["judge"] for pid, r in runs[arm[0]][arm[1]].items() if "judge" in r}
+
+    def stat(sample: list[int]) -> float | None:
+        mine = [p for p in sample if p in answers and p in ref]
+        pairs = [(answers[p], ref[p]) for p in mine if "scores" in answers[p]]
+        if len(pairs) < 3:
+            return None
+        ag = seminar.agreement(pairs)
+        if ag["rank"] is None:
+            return None
+        return 100 * (0.7 * max(ag["rank"], 0.0) + 0.3 * max(0.0, 1 - ag["gap"] / 3)) * len(pairs) / len(mine)
+
+    return stat
+
+
+def _pct(xs: list[float], q: float) -> float:
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, max(0, round(q * (len(xs) - 1))))]
+
+
+def metrics(runs: dict, ref: dict, ratings: dict, gains: dict, ids: list[int], roles: list[str]) -> dict:
+    """For every job: each model's 0-100 score with its 95% range, whether it is told apart from the top one,
+    and for each model what the notebook changed. {role: {arms: [...], notes: [...]}}"""
+    out: dict = {}
+    for role in roles:
+        pool = ids[:RETOUCH_PHOTOS] if role == "retouch" else list(ids)
+        if role == "annotate":
+            stats = {arm: _mean_of(_ann_points(runs, ratings, arm)) for arm in _arms(runs)}
+        elif role == "judge":
+            stats = {arm: _judge_stat(runs, ref, arm) for arm in _arms(runs)}
+        else:
+            stats = {arm: _mean_of(_edit_points(runs, gains, arm)) for arm in _arms(runs)}
+        rng = random.Random(len(pool) * 31 + len(stats))
+        draws = [[rng.choice(pool) for _ in pool] for _ in range(BOOT)]
+        point = {arm: f(pool) for arm, f in stats.items()}
+        dist = {arm: [f(d) for d in draws] for arm, f in stats.items()}
+        arms = []
+        for arm in stats:
+            got = [x for x in dist[arm] if x is not None]
+            if point[arm] is None or len(got) < BOOT // 2:
+                continue
+            arms.append({"model": arm[0], "variant": arm[1], "score": round(point[arm], 1),
+                         "lo": round(_pct(got, 0.025), 1), "hi": round(_pct(got, 0.975), 1)})  # fmt: skip
+        if not arms:
+            continue
+        top = max(arms, key=lambda a: a["score"])
+        for a in arms:
+            if a is top:
+                a["vs_top"] = "top"
+                continue
+            ahead = [t - o for t, o in zip(dist[(top["model"], top["variant"])], dist[(a["model"], a["variant"])]) if t is not None and o is not None]
+            a["ahead"] = round(sum(x > 0 for x in ahead) / len(ahead), 3) if ahead else None  # how often the top one comes out ahead
+            a["vs_top"] = "worse" if a["ahead"] is not None and a["ahead"] >= 0.95 else "tie"
+        notes = []
+        for m in dict.fromkeys(a["model"] for a in arms):
+            if (m, "plain") in point and (m, "notes") in point and point[(m, "plain")] is not None and point[(m, "notes")] is not None:
+                d = [n - p for n, p in zip(dist[(m, "notes")], dist[(m, "plain")]) if n is not None and p is not None]
+                if not d:
+                    continue
+                lo, hi = _pct(d, 0.025), _pct(d, 0.975)
+                notes.append({"model": m, "diff": round(point[(m, "notes")] - point[(m, "plain")], 1), "lo": round(lo, 1), "hi": round(hi, 1),
+                              "verdict": "helps" if lo > 0 else "hurts" if hi < 0 else "unclear"})  # fmt: skip
+        out[role] = {"arms": sorted(arms, key=lambda a: -a["score"]), "notes": notes}
+    return out
+
+
+def speed(rows: list[dict], roles: list[str]) -> dict:
+    """Photos an hour for each model and job, and how long a library of PHOTOS_TO_DO photos would take."""
+    out: dict = {}
+    for r in rows:
+        for role in roles:
+            sec = (r.get(role) or {}).get("sec")
+            if sec is not None:
+                out.setdefault(r["model"], {}).setdefault(role, {"sec": sec, "per_hour": round(3600 / max(sec, 0.1)), "hours": round(sec * PHOTOS_TO_DO / 3600, 1)})  # the run without notes
+    return out
+
+
+def memory(sizes: dict, annotator: str | None, judge: str | None, ram: float | None) -> dict:
+    """Whether the two models fit together: when they differ, both may be loaded at once."""
+    names = [m for m in dict.fromkeys([annotator, judge]) if m]
+    need = round(sum(sizes.get(m) or 0 for m in names) * 1.2, 1)  # weights plus room for the image and the answer
+    return {"models": names, "need_gb": need, "ram_gb": round(ram, 1) if ram else None, "fits": None if not ram or not need else need <= ram * 0.75}
 
 
 ROLE_ZH = {"annotate": "標註", "judge": "評審", "retouch": "後製建議"}
@@ -326,16 +456,26 @@ def _quality(role: str, r: dict) -> float | None:
     return x["gain"]
 
 
-def best(rows: list[dict], roles: list[str]) -> dict:
-    """For each job, the model and notebook setting that does it best; among those within a hair, the fastest."""
+def best(rows: list[dict], roles: list[str], scores: dict | None = None) -> dict:
+    """For each job, the model and notebook setting that does it best; among those about as good, the fastest.
+
+    With `scores` from metrics(), "about as good" means not told apart from the top one; without, within a margin.
+    A model whose answers are unusable more than one time in four is never picked.
+    """
     out = {}
     for role in roles:
         scored = [(q, r) for r in rows if (q := _quality(role, r)) is not None]
         if not scored:
             continue
-        top = max(q for q, _ in scored)
-        margin = {"annotate": 0.15, "judge": 0.05, "retouch": 0.15}[role]
-        near = [(q, r) for q, r in scored if q >= top - margin]
+        arms = {(a["model"], a["variant"]): a for a in ((scores or {}).get(role) or {}).get("arms", [])}
+        if arms and any((r["model"], r["variant"]) in arms for _, r in scored):
+            scored = [(arms[(r["model"], r["variant"])]["score"], r) for _, r in scored if (r["model"], r["variant"]) in arms]
+            top = max(q for q, _ in scored)
+            near = [(q, r) for q, r in scored if q == top or arms[(r["model"], r["variant"])]["vs_top"] == "tie"]
+        else:
+            top = max(q for q, _ in scored)
+            margin = {"annotate": 0.15, "judge": 0.05, "retouch": 0.15}[role]
+            near = [(q, r) for q, r in scored if q >= top - margin]
         fastest = min(near, key=lambda x: x[1][role]["sec"] or 1e9)[1]["model"]  # speed decides between models...
         q, pick = max((x for x in near if x[1]["model"] == fastest), key=lambda x: x[0])  # ...and quality between one model's settings
         out[role] = {"model": pick["model"], "variant": pick["variant"], "quality": round(q, 3), "tied": len({r["model"] for _, r in near}) > 1}
@@ -365,11 +505,25 @@ def _table_text(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def advice(ctx: Ctx, lead: dict, rows: list[dict], picks: dict, ram: float | None) -> dict | None:
+def _scores_text(scores: dict) -> str:
+    lines = []
+    for role, s in scores.items():
+        bits = []
+        for a in s["arms"]:
+            tag = {"top": "最高", "tie": "和最高的分不出差別", "worse": "明顯較低"}[a["vs_top"]]
+            bits.append(f"{a['model']}（{dict(VARIANTS)[a['variant']]}）{a['score']} 分，95% 區間 {a['lo']}～{a['hi']}，{tag}")
+        for n in s["notes"]:
+            bits.append(f"筆記對 {n['model']}：{n['diff']:+} 分（區間 {n['lo']}～{n['hi']}）")
+        lines.append(f"{ROLE_ZH[role]}（0～100 分）：" + "；".join(bits))
+    return "\n".join(lines)
+
+
+def advice(ctx: Ctx, lead: dict, rows: list[dict], picks: dict, ram: float | None, scores: dict | None = None) -> dict | None:
     text = (
         "下面是幾個在使用者電腦上執行的小型視覺模型，用同一批照片測出來的成績，有「不帶研習筆記」和「帶研習筆記」兩種設定。\n"
         "標註是寫照片描述和標籤（照片很多，速度也重要）；評審是替照片打分數，和評審團越一致越好；後製是提出修圖調整，以比原圖加分為好。\n\n"
         + _table_text(rows)
+        + ("\n\n換算成 0～100 分，區間是重抽照片得到的 95% 範圍：\n" + _scores_text(scores) if scores else "")
         + "\n\n程式依分數初步選出：" + "；".join(f"{ROLE_ZH[k]}用 {v['model']}（{dict(VARIANTS)[v['variant']]}）" for k, v in picks.items())
         + (f"\n這台電腦的記憶體約 {ram:.0f} GB。標註和評審若用不同模型，兩者可能要同時載入。" if ram else "")
         + "\n\n請寫一份建議：\n- summary：一兩句話的結論\n- annotator：建議的標註模型名稱（照抄上面的名稱）\n- judge：建議的評審模型名稱（照抄）\n"
@@ -427,18 +581,21 @@ def run(ctx: Ctx, models: list[str], ids: list[int] | None = None, roles: list[s
     gains = judge_edits(ctx, lead, runs, ids, step) if "retouch" in roles else {}
     if cancelled():
         return {"cancelled": True}
-    rows = table(runs, ref, ratings, gains, {m: have[m]["size_gb"] for m in models})
-    picks = best(rows, roles)
+    sizes = {m: have[m]["size_gb"] for m in models}
+    rows = table(runs, ref, ratings, gains, sizes)
+    scores = metrics(runs, ref, ratings, gains, ids, roles)
+    picks = best(rows, roles, scores)
     step("請評審寫建議")
     try:
-        from .local_vlm import system_ram_gb
-
-        ram = system_ram_gb()
+        ram = local_vlm.system_ram_gb() or None
     except Exception:
         ram = None
-    words = advice(ctx, lead, rows, picks, ram)
+    words = advice(ctx, lead, rows, picks, ram, scores)
     tokens = sum(t["tokens_in"] + t["tokens_out"] for t in teachers)
+    ann, jud = (picks.get("annotate") or {}).get("model"), (picks.get("judge") or picks.get("retouch") or {}).get("model")
     data = {"models": models, "roles": roles, "photo_ids": ids, "rows": rows, "picks": picks, "advice": words, "ram_gb": ram,
+            "scores": scores, "speed": speed(rows, roles), "memory": memory(sizes, ann, jud, ram), "sizes": sizes,
+            "notebooks": {k: _book(ctx, k) for k in ("judge", "retouch")} if "notes" in kinds else {},
             "teachers": [{k: t[k] for k in ("name", "error", "tokens_in", "tokens_out", "calls")} for t in teachers], "lead": lead["name"],
             "reference_n": len(ref), "seconds": round(time.time() - t0), "tokens": tokens,
             "runs": {m: {v: {str(pid): r for pid, r in rs.items()} for v, rs in vs.items()} for m, vs in runs.items()}}  # fmt: skip
@@ -446,6 +603,11 @@ def run(ctx: Ctx, models: list[str], ids: list[int] | None = None, roles: list[s
     progress(total, total, "完成")
     return {"id": cur.lastrowid, "picks": picks, "tokens": tokens, "models": len(models), "photos": len(ids),
             "advice": words["summary"] if words else None}  # fmt: skip
+
+
+def _book(ctx: Ctx, kind: str) -> dict:
+    b = notebook.current(ctx, kind)
+    return {"id": b["id"], "rules": len(b["rules"]), "model": b.get("model"), "created_at": b["created_at"]}
 
 
 def get(ctx: Ctx, eid: int) -> dict:
@@ -466,11 +628,138 @@ def history(ctx: Ctx) -> list[dict]:
     return out
 
 
-def apply(ctx: Ctx, annotator: str | None = None, judge: str | None = None) -> dict:
-    """Puts the chosen models in use. Only what is given changes."""
+def apply(ctx: Ctx, annotator: str | None = None, judge: str | None = None, notebooks: bool = False) -> dict:
+    """Puts the chosen models in use. Only what is given changes.
+
+    With `notebooks`, each notebook switches to the newest version written for the judging model, where it has one;
+    without, the notebooks in use stay as they are (their rules still apply to any model).
+    """
     if annotator:
         ctx.settings.local.model = annotator
     if judge:
         ctx.settings.local.judge_model = judge
     ctx.save_settings()
-    return {"annotator": ctx.settings.local.model, "judge": ctx.settings.local.judge_model or ctx.settings.local.model}
+    switched = []
+    if notebooks:
+        for kind in ("judge", "retouch"):
+            v = notebook.for_model(ctx, kind, notebook.in_use(ctx))
+            if v and not v["active"]:
+                notebook.activate(ctx, v["id"], kind)
+                switched.append(kind)
+    return {"annotator": ctx.settings.local.model, "judge": ctx.settings.local.judge_model or ctx.settings.local.model, "notebooks": switched}
+
+
+# ------------------------------------------------------------------ setting up
+#
+# The order that gets the most out of the on-device models, each step with what has been done so far:
+#
+# 1. 基準評估: every candidate, without notebooks, on a spread of photos. What each model can do on its own.
+# 2. 選定模型: the annotator (many photos: speed counts) and the judge (it also retouches). Both must fit in memory.
+# 3. 評審筆記: two or more seminars with that judge, so the notebook holds its own mistakes, corrected.
+# 4. 後製筆記: at least one retouching seminar with the same model.
+# 5. 驗證: the same photos again, with and without the notebooks. A notebook is kept only if it helps or does no harm.
+# 6. 套用: re-annotate the library with the notebook, and propose edits for the picks.
+
+SEMINARS_WANTED, RETOUCH_WANTED = 2, 1
+
+
+def _evals(ctx: Ctx) -> list[dict]:
+    return [{"id": r["id"], "created_at": r["created_at"], **json.loads(r["data"])}
+            for r in ctx.db.all("SELECT id, created_at, data FROM model_evals ORDER BY id")]  # fmt: skip
+
+
+def _arm_score(e: dict, role: str, model: str, variant: str) -> dict | None:
+    return next((a for a in ((e.get("scores") or {}).get(role) or {}).get("arms", []) if a["model"] == model and a["variant"] == variant), None)
+
+
+def flow(ctx: Ctx) -> dict:
+    """Where the user is in setting up the on-device models, step by step, and the settings they end up with."""
+    from . import pipeline, retouch_batch
+
+    s = ctx.settings.local
+    ann, jud = s.model, s.judge_model or s.model
+    evals = _evals(ctx)
+    last = evals[-1] if evals else None
+    books = {k: notebook.current(ctx, k) for k in ("judge", "retouch")}
+    seminars = ctx.db.val("SELECT COUNT(*) FROM seminars WHERE local_model=?", (jud,)) or 0
+    retouches = ctx.db.val("SELECT COUNT(*) FROM retouch_sessions WHERE local_model=?", (jud,)) or 0
+    changed = max([b["created_at"] or 0 for b in books.values()], default=0)
+    checks = [e for e in evals if e["created_at"] > changed and any(r["variant"] == "notes" for r in e["rows"]) and jud in e["models"]]
+    check = checks[-1] if checks else None
+    plan = pipeline.annotation_plan(ctx)
+    batch = retouch_batch.plan(ctx)
+
+    steps = []
+
+    def add(key, title, status, detail, action=None):
+        steps.append({"key": key, "title": title, "status": status, "detail": detail, "action": action})
+
+    if last:
+        add("baseline", "基準評估：不帶筆記比較候選模型", "done", f"最近一次評了 {len(last['models'])} 個模型、{len(last['photo_ids'])} 張照片。")
+    else:
+        add("baseline", "基準評估：不帶筆記比較候選模型", "todo", "選 2～4 個候選模型、24 張照片，三種工作都勾。", "run")
+    picks = (last or {}).get("picks") or {}
+    want_ann = (picks.get("annotate") or {}).get("model")
+    want_jud = (picks.get("judge") or picks.get("retouch") or {}).get("model")
+    if not last:
+        add("choose", "選定標註和評審模型", "blocked", "先做基準評估。")
+    elif (want_ann and want_ann != ann) or (want_jud and want_jud != jud):
+        add("choose", "選定標註和評審模型", "todo", f"評估建議標註用 {want_ann or ann}、評審用 {want_jud or jud}；現在是 {ann}／{jud}。", "apply")
+    else:
+        add("choose", "選定標註和評審模型", "done", f"標註 {ann}、評審 {jud}。")
+    jb = books["judge"]
+    add("judge_notes", f"評審筆記：用 {jud} 上至少 {SEMINARS_WANTED} 場模型研習",
+        "done" if seminars >= SEMINARS_WANTED else "partial" if seminars else "todo",
+        f"用 {jud} 上過 {seminars} 場；筆記現在 {len(jb['rules'])} 條" + (f"，最後一版是在 {jb['model']} 時寫的。" if jb.get("model") else "。"), "seminar")  # fmt: skip
+    rb = books["retouch"]
+    add("retouch_notes", f"後製筆記：用 {jud} 上至少 {RETOUCH_WANTED} 場後製研習", "done" if retouches >= RETOUCH_WANTED else "todo",
+        f"用 {jud} 上過 {retouches} 場；後製筆記 {len(rb['rules'])} 條。", "retouch")  # fmt: skip
+    if not (jb["rules"] or rb["rules"]):
+        add("verify", "驗證：同一批照片再評一次，看筆記有沒有幫助", "blocked", "筆記還是空的，先上研習。")
+    elif check:
+        effect = []
+        for role in ("annotate", "judge", "retouch"):
+            m = ann if role == "annotate" else jud
+            n = next((x for x in ((check.get("scores") or {}).get(role) or {}).get("notes", []) if x["model"] == m), None)
+            if n:
+                effect.append(f"{ROLE_ZH[role]} {n['diff']:+} 分（{ {'helps': '有幫助', 'hurts': '變差', 'unclear': '在誤差內'}[n['verdict']] }）")
+        hurt = any("變差" in x for x in effect)
+        add("verify", "驗證：同一批照片再評一次，看筆記有沒有幫助", "partial" if hurt else "done",
+            "筆記的效果：" + ("、".join(effect) or "這次沒有可比較的數字。")
+            + ("筆記讓成績變差：到研習頁把筆記還原到前一版，或再上一場研習修正後重新驗證。" if hurt else ""), "seminar" if hurt else None)  # fmt: skip
+    else:
+        add("verify", "驗證：同一批照片再評一次，看筆記有沒有幫助", "todo",
+            "筆記在上次評估之後改過。用「上次的照片」再評一次，只勾選定的模型。", "rerun" if last else "run")  # fmt: skip
+    left = plan["todo"] + plan["stale"]
+    add("library", "套用到相片庫：用筆記重新標註，替精選提出後製", "done" if not left else "todo",
+        (f"還有 {plan['todo']} 張沒標註、{plan['stale']} 張是舊筆記標的。" if left else "相片庫都已經用現在的筆記標註過。")
+        + (f"精選裡有 {batch['waiting']} 張可以請地端提出後製（審過才採用）。" if batch["waiting"] else ""), "library")  # fmt: skip
+    now = next((st["key"] for st in steps if st["status"] != "done"), None)
+    return {"steps": steps, "now": now, "settings": settings(ctx, check or last), "last": last["id"] if last else None,
+            "last_photos": last["photo_ids"] if last else [], "check": check["id"] if check else None}  # fmt: skip
+
+
+def settings(ctx: Ctx, e: dict | None) -> dict:
+    """The settings in use, with the notebooks and the numbers that back them."""
+    s = ctx.settings.local
+    ann, jud = s.model, s.judge_model or s.model
+    sizes = {m["name"]: m.get("size_gb") for m in candidates(ctx)["models"]}
+    try:
+        ram = local_vlm.system_ram_gb() or None
+    except Exception:
+        ram = None
+    books = {}
+    for k in ("judge", "retouch"):
+        b = notebook.current(ctx, k)
+        own = notebook.for_model(ctx, k, jud)
+        books[k] = {"id": b["id"], "rules": len(b["rules"]), "model": b.get("model"), "created_at": b["created_at"],
+                    "own": own["id"] if own and own["id"] != b["id"] else None}  # fmt: skip
+    proof = {}
+    if e:
+        variant = "notes" if any(r["variant"] == "notes" for r in e["rows"]) else "plain"
+        for role, m in (("annotate", ann), ("judge", jud), ("retouch", jud)):
+            a = _arm_score(e, role, m, variant) or _arm_score(e, role, m, "plain")
+            if a:
+                proof[role] = {**a, "speed": ((e.get("speed") or {}).get(m) or {}).get(role)}
+    return {"annotator": ann, "judge": jud, "memory": memory(sizes, ann, jud, ram), "notebooks": books, "proof": proof,
+            "from_eval": e["id"] if e else None}  # fmt: skip
