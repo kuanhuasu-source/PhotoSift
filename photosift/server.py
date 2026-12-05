@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, places, retouch,
+from . import (bench, cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, places, retouch,
                retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, tone, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
@@ -245,6 +245,18 @@ class FindIn(BaseModel):
 class StudyIn(BaseModel):
     ids: list[int] | None = None
     n: int = masters.STUDY_DEFAULT
+
+
+class BenchIn(BaseModel):
+    models: list[str] = []
+    photo_ids: list[int] | None = None
+    n: int = bench.PHOTOS
+    roles: list[str] = ["annotate", "judge", "retouch"]
+
+
+class BenchApply(BaseModel):
+    annotator: str | None = None
+    judge: str | None = None
 
 
 class TemplateIn(BaseModel):
@@ -1498,6 +1510,43 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             return retouch_seminar.adopt(ctx, sid, body.photo_id, body.version)
         except KeyError:
             raise HTTPException(404, "找不到這個版本")
+
+    # ------------------------------------------------------------ model evaluation
+
+    @app.get("/api/bench")
+    def bench_state():
+        return {**bench.candidates(ctx), "history": bench.history(ctx), "teachers": [t["name"] for t in seminar._panel(ctx)],
+                "default_photos": bench.PHOTOS, "max_models": bench.MAX_MODELS, "variants": bench.variants(ctx)}  # fmt: skip
+
+    @app.post("/api/bench/outgoing")
+    def bench_outgoing(body: BenchIn):
+        ids = body.photo_ids or bench.pick(ctx, max(4, min(body.n, bench.MAX_PHOTOS)))
+        return bench.outgoing(ctx, body.models, ids, body.roles)
+
+    @app.post("/api/bench/run")
+    def bench_run(body: BenchIn):
+        ids = body.photo_ids or bench.pick(ctx, max(4, min(body.n, bench.MAX_PHOTOS)))
+
+        def run(job):
+            job.stage = "評估地端模型"
+            return bench.run(ctx, body.models, ids, body.roles, job.progress, job.cancelled)
+
+        return jobs.submit("bench", "評估地端模型", run).to_dict()
+
+    @app.get("/api/bench/{eid}")
+    def bench_get(eid: int):
+        try:
+            return bench.get(ctx, eid)
+        except KeyError:
+            raise HTTPException(404, "找不到這次評估")
+
+    @app.post("/api/bench/apply")
+    def bench_apply(body: BenchApply):
+        names = {m["name"] for m in bench.candidates(ctx)["models"]}
+        for m in (body.annotator, body.judge):
+            if m and m not in names:
+                raise HTTPException(400, f"沒有安裝模型 {m}")
+        return bench.apply(ctx, body.annotator, body.judge)
 
     # ------------------------------------------------------------- colour master
 

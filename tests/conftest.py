@@ -216,6 +216,20 @@ class FakeProvider:
                 "probes": [{"zh": "安靜的街道", "en": "a quiet street"}, {"zh": "水邊的倒影", "en": "reflections on water"}],
                 "avoid": [{"zh": "擁擠的人群", "en": "a crowd"}], "plan": ["最重視主題", "雜亂會扣分"],
             }  # fmt: skip
+        elif "photos" in props and "ratings" in props["photos"]["items"]["properties"]:  # model evaluation: rate each lettered description
+            text = "\n".join(p for p in parts if isinstance(p, str))
+            data = {"photos": []}
+            for pid in ids:
+                block = text.split(f"照片編號 {pid}：", 1)[1].split("照片編號", 1)[0]
+                rows = _re.findall(r"^([A-H])\. (.+)$", block, flags=_re.M)
+                # the stand-in likes a description by how long it is, and catches one that says "編造"
+                data["photos"].append({"id": pid, "ratings": [{"letter": L, "accuracy": min(5, 1 + len(c) // 6), "detail": 3,
+                                                              "invented": "編造" in c, "note": "" if "編造" not in c else "寫了畫面沒有的東西"}
+                                                             for L, c in rows]})  # fmt: skip
+        elif "annotator" in props and "judge" in props:  # model evaluation: the recommendation, from the numbers alone
+            text = "\n".join(p for p in parts if isinstance(p, str))
+            first = _re.search(r"標註用 (\S+?)（", text).group(1)  # goes along with the program's pick
+            data = {"summary": "結論", "annotator": first, "judge": "不存在的模型", "notebook": "帶筆記比較好", "reasons": ["理由一"], "caveats": "照片不多"}
         elif "photos" in props:
             item = props["photos"]["items"]["properties"]
             data = {"photos": []}

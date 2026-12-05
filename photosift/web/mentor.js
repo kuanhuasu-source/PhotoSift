@@ -7,8 +7,9 @@ import { RetouchSeminar } from './retouchseminar.js';
 import { Masters } from './masters.js';
 import { BatchRetouch } from './batchretouch.js';
 import { Gear } from './gear.js';
+import { Bench } from './bench.js';
 
-const TABS = [['habits', '拍攝習慣'], ['gear', '設備設定'], ['outings', '拍攝檢討'], ['plan', '下次拍攝'], ['practice', '練習'], ['seminar', '模型研習'], ['retouch', '後製研習'], ['batch', '批次後製'], ['masters', '大師照片集']];
+const TABS = [['habits', '拍攝習慣'], ['gear', '設備設定'], ['outings', '拍攝檢討'], ['plan', '下次拍攝'], ['practice', '練習'], ['seminar', '模型研習'], ['bench', '模型評估'], ['retouch', '後製研習'], ['batch', '批次後製'], ['masters', '大師照片集']];
 const LIGHT = [['golden', '黃金時刻'], ['blue', '藍調時刻'], ['day', '白天'], ['night', '夜晚']];
 const STATE = {
   better: ['有進步', 'good'], worse: ['比之前差', 'bad'], same: ['和之前差不多', ''], waiting: ['等新照片', ''],
@@ -41,6 +42,7 @@ export function Mentor({ arg }) {
       : tab === 'masters' ? html`<${Masters} />`
       : tab === 'batch' ? html`<${BatchRetouch} />`
       : tab === 'gear' ? html`<${Gear} />`
+      : tab === 'bench' ? html`<${Bench} />`
       : html`<${Practice} list=${o.exercises} setList=${(list) => setO({ ...o, exercises: list })} />`}
   </div>`;
 }

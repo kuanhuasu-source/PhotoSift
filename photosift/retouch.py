@@ -342,14 +342,14 @@ def base_image(ctx: Ctx, pid: int, px: int = EDIT_PX) -> Image.Image:
 
 
 def propose_local(ctx: Ctx, vlm, pid: int, base: Image.Image, st: dict, rounds: int = 1, brief: dict | None = None,
-                  progress: Callable[[str], None] = lambda msg: None, note: str = "") -> tuple[dict, dict, list[dict]]:  # fmt: skip
+                  progress: Callable[[str], None] = lambda msg: None, note: str = "", notes: bool = True) -> tuple[dict, dict, list[dict]]:  # fmt: skip
     """The on-device model's edit for one photo: (what it said, the recipe, its reviews of its own result).
 
-    It works with its retouching notebook, the rules it has kept from seminars, chosen for this photo.
-    `note` is anything more it should be told for this occasion.
+    It works with its retouching notebook, the rules it has kept from seminars, chosen for this photo
+    (`notes` False leaves the notebook out). `note` is anything more it should be told for this occasion.
     """
     px = ctx.settings.local.image_px
-    system = SUGGEST_SYSTEM + notebook.guide(ctx, pid, "retouch")
+    system = SUGGEST_SYSTEM + (notebook.guide(ctx, pid, "retouch") if notes else "")
     d = vlm.chat_json(system, _suggest_prompt(st, brief, note), [imaging.jpeg_bytes(imaging.resized(base, px))],
                       SUGGEST_SCHEMA, max_tokens=1200)  # fmt: skip
     recipe = intents_to_recipe(d, st)

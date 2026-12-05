@@ -33,6 +33,12 @@ function jobSummary(j) {
   if (j.kind === 'exhibit_curate') return `策展完成：「${r.title}」，${r.works} 張作品分成 ${r.chapters} 個章節，另有 ${r.reserves} 張候補` + (r.tokens ? `，用了 ${n0(r.tokens)} tokens。` : '。');
   if (j.kind === 'exhibit_package') return `交件資料夾完成：${r.count} 張作品檔、說明牌簡報和海報${r.zip ? '，已另外打包成 zip' : ''}。原始檔沒有變動。`
     + (r.poster_text === false ? '這台電腦找不到中文字型，所以海報上只有照片、沒有文字。' : '');
+  if (j.kind === 'bench') {
+    if (r.cancelled) return '已取消，沒有留下評估結果。';
+    const ZH = { annotate: '標註', judge: '評審', retouch: '後製建議' };
+    return `評估了 ${r.models} 個模型、${r.photos} 張照片：` + Object.entries(r.picks).map(([k, v]) => `${ZH[k]}最好的是 ${v.model}`).join('，')
+      + `。用了 ${n0(r.tokens)} tokens。完整的成績和建議在「大師 → 模型評估」。`;
+  }
   if (j.kind === 'tone_batch') return r.cancelled ? '已取消。' : `用「${r.template}」替 ${r.proposed} 張照片列出了提案` + (r.failed ? `，${r.failed} 張失敗` : '') + '。在「調色大師」逐張或全部採用，還沒有套用到任何照片。';
   if (j.kind === 'places') {
     if (!r.groups) return r.failed ? `地端模型沒有回應，${r.failed} 組都沒有判斷。` : '沒有需要判斷地點的照片。';

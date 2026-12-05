@@ -130,7 +130,8 @@ def test_many_photos_are_proposed_for_and_nothing_happens_until_taken(analysed, 
 
 def test_a_series_that_strays_is_pointed_out(analysed, fakes):
     ctx, _ = analysed
-    ids = [r["id"] for r in ctx.db.all("SELECT id FROM photos WHERE error IS NULL AND is_best=1 ORDER BY id")][:5]
+    # five frames of one walk, alike in tone (ids follow the order the files were read in, which is not fixed)
+    ids = [r["id"] for r in ctx.db.all("SELECT id FROM photos WHERE filename LIKE 'A%' ORDER BY filename")][:5]
     xid = exhibition.create(ctx, "系列", {"count": 5})
     for i, pid in enumerate(ids):
         ctx.db.run("INSERT INTO exhibition_works(exhibition_id, photo_id, role, chapter, position) VALUES (?,?,?,?,?)", (xid, pid, "work", 0, i))

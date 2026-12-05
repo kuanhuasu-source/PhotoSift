@@ -156,6 +156,12 @@ CREATE TABLE IF NOT EXISTS place_questions (
     created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS model_evals (
+    id INTEGER PRIMARY KEY,
+    created_at REAL NOT NULL,
+    data TEXT NOT NULL          -- json: the candidates, the photos, every model's answers, the scores and the advice
+);
+
 CREATE TABLE IF NOT EXISTS tone_templates (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL, note TEXT,
