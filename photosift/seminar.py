@@ -349,7 +349,7 @@ def _sheet(ctx: Ctx, ids: list[int]) -> bytes:
     return imaging.jpeg_bytes(editing.contact_sheet(tiles, list(range(1, len(ids) + 1))), 85)
 
 
-def _ask_all(ctx: Ctx, teachers: list[dict], purpose: str, make, photos: int | None = None) -> dict[int, dict]:
+def _ask_all(ctx: Ctx, teachers: list[dict], purpose: str, make, photos: int | None = None, cid: int | None = None) -> dict[int, dict]:
     """The same step for every teacher still in the panel, all at once. One that fails leaves the panel."""
     live = [t for t in teachers if not t["error"]]
 
@@ -366,7 +366,7 @@ def _ask_all(ctx: Ctx, teachers: list[dict], purpose: str, make, photos: int | N
         if isinstance(res, Exception):
             t["error"] = str(res)[:300] or type(res).__name__
             continue
-        contest.log_call(ctx, res, t["provider"], purpose, None, photos=photos)
+        contest.log_call(ctx, res, t["provider"], purpose, cid, photos=photos)
         t["tokens_in"] += res.input_tokens
         t["tokens_out"] += res.output_tokens
         t["seconds"] = round(t["seconds"] + res.seconds, 1)

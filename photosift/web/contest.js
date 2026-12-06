@@ -104,10 +104,24 @@ function Funnel({ c }) {
   </div>`;
 }
 
-function Step({ ix, kind, done, title, hint, action, children }) {
-  return html`<section class="step ${kind} ${done ? 'done' : ''}">
+// Who can do each step. The first pass over every candidate is always the on-device model's.
+const ENGINE = {
+  rubric: [['cloud', '外部模型寫'], ['local', '地端模型寫'], ['builtin', '內建通用標準']],
+  calibrate: [['cloud', '外部模型'], ['panel', '評審團'], ['skip', '不校準']],
+  finals: [['cloud', '外部模型'], ['panel', '評審團'], ['local', '地端模型']],
+};
+const KIND_LABEL = { cloud: '外部模型', local: '地端模型', panel: '評審團', skip: '略過', builtin: '內建' };
+
+function Engine({ step, value, onChange, disabled }) {
+  return html`<select class="engine" value=${value} disabled=${disabled} title="這一步由誰來做" onChange=${(e) => onChange(step, e.target.value)}>
+    ${ENGINE[step].map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select>`;
+}
+
+function Step({ ix, kind, done, title, hint, action, children, label }) {
+  const k = kind === 'panel' ? 'cloud' : kind === 'builtin' || kind === 'skip' ? 'local' : kind;
+  return html`<section class="step ${k} ${done ? 'done' : ''}">
     <header><span class="ix">${done ? html`<${Icon} name="check" size=${14} />` : ix}</span>
-      <div class="grow"><h2>${title}　<span class="chip ${kind === 'cloud' ? 'cloud' : 'local'}">${kind === 'cloud' ? '外部模型' : '地端模型'}</span></h2>
+      <div class="grow"><h2>${title}　<span class="chip ${k === 'cloud' ? 'cloud' : 'local'}">${label || KIND_LABEL[kind] || KIND_LABEL[k]}</span></h2>
         <div class="sub">${hint}</div></div>
       ${action}</header>
     ${children && html`<div class="content">${children}</div>`}
@@ -144,15 +158,22 @@ function Contest({ id, onEdit, onDeleted }) {
   // The models refer to criteria by key (c1, c2 ...); show people the names instead.
   const named = (t) => String(t || '').replace(/\bc(\d)\b/g, (m) => (names[m] ? `「${names[m]}」` : m));
 
-  const coach = async (use_cloud) => {
+  const eng = c.engines || { rubric: 'cloud', calibrate: 'cloud', finals: 'cloud' };
+  const setEngine = async (step, value) => {
+    try { setC(await api(`/contests/${id}/engines`, { method: 'PUT', body: { [step]: value } })); } catch (e) { fail(e); }
+  };
+  const coach = async () => {
     if (c.scored_local && !window.confirm('重新產生評分標準會清除這場比賽目前所有的評分，確定嗎？')) return;
     setBusy('coach');
-    try { setC(await api(`/contests/${id}/coach`, { body: { use_cloud } })); setResults([]); } catch (e) { fail(e); }
+    try { setC(await api(`/contests/${id}/coach`, { body: { engine: eng.rubric } })); setResults([]); } catch (e) { fail(e); }
     setBusy('');
   };
   const ask = async (step) => {
+    if (eng[step] === 'local') { startJob(`/contests/${id}/${step}`).then(load); return; }  // nothing leaves the machine: nothing to confirm
     try { setConfirm({ step, ...(await api(`/contests/${id}/outgoing/${step}`)) }); } catch (e) { fail(e); }
   };
+  const canAsk = (step) => (eng[step] === 'local' ? local.ok : eng[step] === 'panel' ? c.panel && c.panel.length > 0 : cloud.has_key);
+  const by = (step) => (eng[step] === 'panel' ? `評審團（${(c.panel || []).join('、') || '還沒有設定'}）` : eng[step] === 'local' ? `地端模型（${local.judge || local.model}）` : cloud.label || '外部模型');
   const exportOut = async () => {
     const dest = await pickFolder('匯出入圍照片到…', '匯出到這裡');
     if (!dest) return;
@@ -199,15 +220,17 @@ function Contest({ id, onEdit, onDeleted }) {
       </div></details>`}
     <${Funnel} c=${c} />
 
-    <${Step} ix="1" kind="cloud" done=${!!rubric} title="評分標準"
-      hint="外部模型依這場比賽的主題寫一份評分標準，並把它改寫成地端小模型看得懂的評審須知。只送文字，不送照片。"
+    <${Step} ix="1" kind=${eng.rubric} done=${!!rubric} title="評分標準"
+      hint=${eng.rubric === 'cloud' ? '外部模型依這場比賽的主題寫一份評分標準，並把它改寫成地端小模型看得懂的評審須知。只送文字，不送照片。'
+        : eng.rubric === 'local' ? '地端模型依這場比賽的主題寫評分標準，寫的時候參考它在研習累積的評審筆記；評分時也會帶著筆記。不花 token，什麼都不送出。'
+        : '用內建的五項通用標準（主題、意境、構圖、光線、技術），評分時帶著評審筆記。'}
       action=${html`<div class="row">
-        ${rubric && html`<span class="small muted">${rubric.source === 'builtin' ? '內建標準' : rubric.source === 'edited' ? '已手動修改' : rubric.source}</span>`}
-        <button class="btn ${rubric ? '' : 'primary'}" disabled=${busy || running || !cloud.has_key} onClick=${() => coach(true)}>
-          ${busy === 'coach' ? html`<span class="spin"></span>` : html`<${Icon} name="cloud" size=${14} />`} ${rubric ? '重新產生' : `請 ${cloud.label || '外部模型'} 設計`}</button>
-        ${!rubric && html`<button class="btn" disabled=${busy || running} onClick=${() => coach(false)}>用內建標準</button>`}</div>`}>
-      ${!rubric && needKey}
-      ${rubric && rubric.plan && rubric.plan.length > 0 && html`<div class="plan"><b>${cloud.label || '外部模型'}打算這樣評你的照片</b>
+        ${rubric && html`<span class="small muted">${rubric.source === 'builtin' ? '內建標準' : rubric.source === 'edited' ? '已手動修改' : rubric.source.startsWith('local:') ? `地端 ${rubric.source.slice(6)}` : rubric.source}</span>`}
+        <${Engine} step="rubric" value=${eng.rubric} onChange=${setEngine} disabled=${busy || running} />
+        <button class="btn ${rubric ? '' : 'primary'}" disabled=${busy || running || (eng.rubric === 'cloud' && !cloud.has_key) || (eng.rubric === 'local' && !local.ok)} onClick=${coach}>
+          ${busy === 'coach' ? html`<span class="spin"></span>` : html`<${Icon} name=${eng.rubric === 'cloud' ? 'cloud' : 'chip'} size=${14} />`} ${rubric ? '重新產生' : '產生'}</button></div>`}>
+      ${!rubric && eng.rubric === 'cloud' && needKey}
+      ${rubric && rubric.plan && rubric.plan.length > 0 && html`<div class="plan"><b>${rubric.source.startsWith('local:') ? '地端模型' : cloud.label || '外部模型'}打算這樣評你的照片</b>
         <ol>${rubric.plan.map((x) => html`<li>${x}</li>`)}</ol>
         <span class="small muted">理解得不對的話，按右上角的「編輯」修改比賽定義，再重新產生評分標準。</span></div>`}
       ${rubric && html`
@@ -229,10 +252,12 @@ function Contest({ id, onEdit, onDeleted }) {
       ${c.scored_local > 0 && html`<p class="small muted">已評 ${c.scored_local} 張，使用 ${local.judge || local.model}。下方的名次目前${c.scored_final ? '以外部決選為準' : cal ? '已依外部評審校準' : '依地端評審排列'}。</p>`}
     <//>
 
-    <${Step} ix="3" kind="cloud" done=${!!cal} title="校準"
-      hint=${`外部模型用同一份標準評 ${c.brief.sizes.calibration} 張樣本並寫好評語。比較兩邊的分數，就知道地端評審準不準，並由外部模型告訴它哪裡看錯了。這些照片之後不會再上傳第二次。`}
-      action=${html`<button class="btn ${cal ? '' : 'primary'}" disabled=${running || c.scored_local < 4 || !cloud.has_key} onClick=${() => ask('calibrate')}>
-        <${Icon} name="cloud" size=${14} /> ${cal ? '重新校準' : '選出樣本'}</button>`}>
+    <${Step} ix="3" kind=${eng.calibrate} done=${!!cal || eng.calibrate === 'skip'} title="校準"
+      hint=${eng.calibrate === 'skip' ? '不校準：名次直接依地端評審的分數。地端模型和評審團一致度高的時候可以省下這一步。'
+        : `${eng.calibrate === 'panel' ? '評審團的每一位' : '外部模型'}用同一份標準評 ${c.brief.sizes.calibration} 張樣本並寫好評語${eng.calibrate === 'panel' ? '，分數取平均' : ''}。比較兩邊的分數，就知道地端評審準不準，並告訴它哪裡看錯了。這些照片之後由同一組評審決選時不會再上傳。`}
+      action=${html`<div class="row"><${Engine} step="calibrate" value=${eng.calibrate} onChange=${setEngine} disabled=${running} />
+        ${eng.calibrate !== 'skip' && html`<button class="btn ${cal ? '' : 'primary'}" disabled=${running || c.scored_local < 4 || !canAsk('calibrate')} onClick=${() => ask('calibrate')}>
+        <${Icon} name="cloud" size=${14} /> ${cal ? '重新校準' : '選出樣本'}</button>`}</div>`}>
       ${cal && html`
         <div class="row wrap gap-l">
           <div class="agree"><span class="big" style=${`color:${agreeColor(lastRound.agreement)}`}>${lastRound.agreement ?? '—'}</span>
@@ -245,15 +270,20 @@ function Contest({ id, onEdit, onDeleted }) {
           <div class="row"><button class="btn local" disabled=${running || !local.ok} onClick=${() => startJob(`/contests/${id}/local?rescore=true`).then(load)}>
             <${Icon} name="chip" size=${14} /> 依提醒重新評分</button>
             <span class="small muted">地端模型帶著這份提醒把候選重評一次，再和外部評審已有的分數比對，可以看到一致度有沒有提高。不花 token。</span></div>`}`}
-      ${!cal && c.scored_local >= 4 && needKey}
+      ${!cal && c.scored_local >= 4 && eng.calibrate === 'cloud' && needKey}
     <//>
 
-    <${Step} ix="4" kind="cloud" done=${!!c.summary} title="決選"
-      hint=${c.triage_next
-        ? `外部模型先看 ${c.triage_next} 張候選的縮圖總表${c.triage_next > c.brief.sizes.triage ? '（校準時兩邊看法差距較大，所以多看一些）' : ''}，挑出最多 ${c.brief.sizes.finals} 張再看原圖寫評語，最後用一張總表並排比較、排出名次。`
-        : `排名最前面的 ${c.brief.sizes.finals} 張會送給外部模型逐張寫評語，再用一張總表並排比較、排出名次。`}
-      action=${html`<button class="btn ${c.summary ? '' : 'primary'}" disabled=${running || !c.scored_local || !cloud.has_key} onClick=${() => ask('finals')}>
-        <${Icon} name="cloud" size=${14} /> ${c.summary ? '重新決選' : '選出入圍'}</button>`}>
+    <${Step} ix="4" kind=${eng.finals} done=${!!c.summary} title="決選"
+      hint=${eng.finals === 'local'
+        ? `排名最前面的 ${c.brief.sizes.finals} 張由地端模型逐張看原圖寫評語（帶著評審筆記），依分數排出名次，再寫總評。不花 token，什麼都不送出；小模型不擅長把多張放在一起比較，所以不做並排比較。`
+        : (c.triage_next
+          ? `${eng.finals === 'panel' ? '評審團第一位' : '外部模型'}先看 ${c.triage_next} 張候選的縮圖總表${c.triage_next > c.brief.sizes.triage ? '（校準時兩邊看法差距較大，所以多看一些）' : ''}，挑出最多 ${c.brief.sizes.finals} 張；`
+          : `排名最前面的 ${c.brief.sizes.finals} 張`)
+          + (eng.finals === 'panel' ? '再由評審團每一位看原圖寫評語、分數取平均，最後每一位都並排比較排名次，合併成一份名次。' : '再看原圖寫評語，最後用一張總表並排比較、排出名次。')}
+      action=${html`<div class="row"><${Engine} step="finals" value=${eng.finals} onChange=${setEngine} disabled=${running} />
+        <button class="btn ${c.summary ? '' : 'primary'}" disabled=${running || !c.scored_local || !canAsk('finals')} onClick=${() => ask('finals')}>
+        <${Icon} name=${eng.finals === 'local' ? 'chip' : 'cloud'} size=${14} /> ${c.summary ? '重新決選' : '選出入圍'}</button></div>`}>
+      ${c.summary && c.summary.provider && html`<p class="small muted">${`決選：${c.summary.provider}${c.summary.voters ? `，${c.summary.voters.length} 位評審的名次合併` : ''}`}</p>`}
       ${c.summary && c.summary.overall && html`<div class="note"><b>總評與投稿建議</b><br />${c.summary.overall}</div>`}
       ${c.summary && html`<div class="row"><button class="btn" onClick=${exportOut}><${Icon} name="out" size=${14} /> 匯出入圍照片與評審報告</button>
         <span class="small muted">給自己留存用：所有入圍照片的原始檔和評審的完整評語。要交給主辦單位的檔案請用下一步的「投稿」。</span></div>`}
@@ -298,8 +328,8 @@ function Result({ r, i, names, pick, why, entered, onToggle, onOpen, onEdit }) {
     <div class="stack gap-s">
       <div class="row wrap"><span class="ttl">${f && f.title ? f.title : r.filename}</span>${f && f.title ? html`<span class="small faint">${r.filename}</span>` : ''}</div>
       <div class="scoreline">
-        ${r.final_total != null && html`<span><span class="chip cloud">外部決選</span> <b>${Math.round(r.final_total)}</b></span>`}
-        ${r.teacher_total != null && html`<span><span class="chip cloud">外部校準</span> <b>${Math.round(r.teacher_total)}</b></span>`}
+        ${r.final_total != null && html`<span><span class="chip ${f.by && f.by.startsWith('地端') ? 'local' : 'cloud'}">${f.by && f.by.startsWith('地端') ? '地端決選' : f.panel ? '評審團決選' : '外部決選'}</span> <b>${Math.round(r.final_total)}</b></span>`}
+        ${r.teacher_total != null && html`<span><span class="chip cloud">${r.teacher.panel ? '評審團校準' : '外部校準'}</span> <b>${Math.round(r.teacher_total)}</b></span>`}
         <span><span class="chip local">地端評審</span> <b>${Math.round(r.local_total)}</b></span>
       </div>
       ${why && html`<p>${why}</p>`}
@@ -312,6 +342,7 @@ function Result({ r, i, names, pick, why, entered, onToggle, onOpen, onEdit }) {
         <button class="btn sm" onClick=${onEdit}><${Icon} name="edit" size=${13} /> ${r.edited ? '繼續後製' : '後製'}</button>
         ${r.stale ? html`<span class="chip bad" title="重新執行地端評審或決選，就會用現在的樣子重評">評分後又修過，分數是修改前的</span>` : ''}
         ${r.edited ? html`<span class="chip local">已修圖，評審看到的和匯出的都是修圖後的版本</span>` : f ? html`<span class="small faint">外部評審的調整建議已經準備好，開啟後按「套用」</span>` : ''}</div>
+      ${(f || r.teacher || {}).panel && html`<p class="small faint">${(f || r.teacher).panel.map((x) => `${x.name} ${Math.round(x.total)}`).join('　')}</p>`}
       ${!f && r.teacher && html`<p class="small">${r.teacher.comment}</p>`}
       ${!f && r.local && html`<p class="small muted">${r.local.reason}</p>`}
       <div style="max-width:420px"><${Bars} kind=${kind} rows=${Object.entries(scores).map(([k, v]) => [names[k] || k, v])} /></div>
@@ -322,8 +353,9 @@ function Result({ r, i, names, pick, why, entered, onToggle, onOpen, onEdit }) {
 function ConfirmUpload({ c, onClose, onGo }) {
   const what = c.step === 'calibrate' ? '校準' : '決選';
   const sheets = c.mode === 'sheets';
-  return html`<${Dialog} wide title=${sheets ? `送出 ${c.photo_ids.length} 張候選的縮圖總表給 ${c.provider}` : `送出 ${c.photo_ids.length} 張照片給 ${c.provider} ${what}`}
-    sub=${`模型：${c.model || '（尚未選擇）'}`} onClose=${onClose}
+  const who = c.engine === 'panel' ? `評審團（${c.judges.length} 位）` : c.provider;
+  return html`<${Dialog} wide title=${sheets ? `送出 ${c.photo_ids.length} 張候選的縮圖總表給 ${who}` : `送出 ${c.photo_ids.length} 張照片給 ${who} ${what}`}
+    sub=${c.engine === 'panel' ? `評審：${c.judges.join('、')}。每一位都會看到照片；縮圖總表只送第一位。` : `模型：${c.model || '（尚未選擇）'}`} onClose=${onClose}
     footer=${html`<span class="small muted grow">預估約 ${n0(c.est_tokens)} tokens${c.via === 'cli' ? '，透過命令列工具送出，計入訂閱用量（工具本身還會多用一些）' : ''}</span>
       <button class="btn" onClick=${onClose}>取消</button>
       <button class="btn primary" disabled=${!c.photo_ids.length} onClick=${onGo}><${Icon} name="cloud" size=${14} /> 送出</button>`}>

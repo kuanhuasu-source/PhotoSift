@@ -102,6 +102,13 @@ class ContestIn(BaseModel):
 
 class CoachIn(BaseModel):
     use_cloud: bool = True
+    engine: str | None = None  # cloud | local | builtin; when given it decides, and is remembered for the contest
+
+
+class EnginesIn(BaseModel):
+    rubric: str | None = None
+    calibrate: str | None = None
+    finals: str | None = None
 
 
 class RubricIn(BaseModel):
@@ -857,7 +864,7 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         brief = {
             "theme": body.theme.strip(), "rules": body.rules.strip(), "notes": body.notes.strip(), "scope": body.scope,
             "sizes": {**contest.DEFAULT_SIZES, **body.sizes}, "exclude_flawed": body.exclude_flawed,
-            "max_per_event": body.max_per_event,
+            "max_per_event": body.max_per_event, "engines": c["brief"].get("engines"),
             # an edit from the plain form leaves the wizard's findings in place unless it sends new ones
             **{k: (v or c["brief"].get(k)) for k, v in body.extra().items() if v or c["brief"].get(k)},
         }  # fmt: skip
@@ -872,7 +879,24 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
     @app.post("/api/contests/{cid}/coach")
     def coach(cid: int, body: CoachIn):
         _contest(cid)
-        contest.coach(ctx, cid, body.use_cloud)
+        try:
+            if body.engine:
+                contest.set_engines(ctx, cid, {"rubric": body.engine})
+            contest.coach(ctx, cid, body.use_cloud, body.engine)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except local_vlm.LocalModelError as e:
+            raise HTTPException(502, f"地端模型沒有寫出評分標準：{e}")
+        return _contest(cid)
+
+    @app.put("/api/contests/{cid}/engines")
+    def contest_engines(cid: int, body: EnginesIn):
+        """Who does each step of this contest: the on-device model, one external model, or the panel."""
+        _contest(cid)
+        try:
+            contest.set_engines(ctx, cid, {k: v for k, v in body.model_dump().items() if v})
+        except ValueError as e:
+            raise HTTPException(400, f"不支援的評審方式：{e}")
         return _contest(cid)
 
     @app.put("/api/contests/{cid}/rubric")
@@ -918,6 +942,9 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
     def contest_calibrate(cid: int):
         _contest(cid)
 
+        if contest.engines(contest.get(ctx, cid))["calibrate"] == "skip":
+            raise HTTPException(400, "這場比賽設定成不校準。")
+
         def run(job):
             job.stage = "外部評審校準"
             return contest.calibrate(ctx, cid, job.progress, job.cancelled)
@@ -928,11 +955,13 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
     def contest_finals(cid: int):
         _contest(cid)
 
+        title = "地端決選" if contest.engines(contest.get(ctx, cid))["finals"] == "local" else "外部評審決選"
+
         def run(job):
-            job.stage = "外部評審決選"
+            job.stage = title
             return contest.finals(ctx, cid, job.progress, job.cancelled)
 
-        return jobs.submit("contest_finals", "外部評審決選", run).to_dict()
+        return jobs.submit("contest_finals", title, run).to_dict()
 
     @app.get("/api/contests/{cid}/results")
     def contest_results(cid: int):

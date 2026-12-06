@@ -57,6 +57,125 @@ DEFAULT_RUBRIC = {
 }  # fmt: skip
 
 
+# --------------------------------------------------------------- who judges
+#
+# Each step that needs a judgement can be done by a different judge:
+#
+#     rubric     cloud: the external model writes it | local: the on-device model writes it | builtin: the general one
+#     calibrate  cloud: one external model | panel: every teacher set for seminars | skip: none
+#     finals     cloud | panel | local: the on-device model critiques each finalist, alone
+#
+# The first pass over every candidate is always the on-device model's: it is the only one that can look at
+# hundreds of photos for nothing.
+
+ENGINES = {"rubric": ("cloud", "local", "builtin"), "calibrate": ("cloud", "panel", "skip"), "finals": ("cloud", "panel", "local")}
+ENGINE_DEFAULT = {"rubric": "cloud", "calibrate": "cloud", "finals": "cloud"}
+
+
+def engines(c: dict) -> dict:
+    got = {**ENGINE_DEFAULT, **(c["brief"].get("engines") or {})}
+    return {k: (v if v in ENGINES[k] else ENGINE_DEFAULT[k]) for k, v in got.items() if k in ENGINES}
+
+
+def set_engines(ctx: Ctx, cid: int, patch: dict) -> dict:
+    c = get(ctx, cid)
+    for k, v in patch.items():
+        if k not in ENGINES or v not in ENGINES[k]:
+            raise ValueError(f"{k}: {v}")
+    b = {**c["brief"], "engines": {**engines(c), **patch}}
+    _save(ctx, cid, brief=b)
+    return b["engines"]
+
+
+class LocalJudge:
+    """The on-device model, answering the same call the external models answer. Costs nothing; one photo at a time."""
+
+    provider = "local"
+
+    def __init__(self, ctx: Ctx):
+        self.vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
+        self.name = f"地端 {self.vlm.model}"
+
+    def generate(self, *, system: str, parts: list, schema: dict, max_tokens: int = 1500) -> CloudResult:
+        text = "\n".join(p for p in parts if isinstance(p, str))
+        imgs = [p.data for p in parts if isinstance(p, Img)]
+        t0 = time.time()
+        d = self.vlm.chat_json(system + "\n只輸出 JSON。", text, imgs, schema, max_tokens=min(max_tokens, 3000))
+        return CloudResult(data=d, input_tokens=0, output_tokens=0, model=self.vlm.model, seconds=round(time.time() - t0, 1), images=len(imgs))
+
+
+def _member(i: int, name: str, provider: str, prov) -> dict:
+    return {"i": i, "name": name, "provider": provider, "prov": prov, "error": None, "tokens_in": 0, "tokens_out": 0, "seconds": 0.0,
+            "calls": 0, "fails": 0}  # fmt: skip
+
+
+class Jury:
+    """Whoever does a step: one external model, the panel, or the on-device model. Every member is asked the same."""
+
+    def __init__(self, ctx: Ctx, engine: str, cid: int):
+        self.ctx, self.engine, self.cid = ctx, engine, cid
+        if engine == "local":
+            j = LocalJudge(ctx)
+            self.members = [_member(0, j.name, "local", j)]
+        elif engine == "panel":
+            from . import cloud, seminar
+
+            ms = seminar._panel(ctx)
+            for m in ms:
+                m["fails"] = 0
+                try:
+                    m["prov"] = cloud.build(ctx.settings, m)
+                except Exception as e:  # no key, no tool: the others carry on
+                    m["error"] = str(e)[:300]
+            seminar._live(ms)  # raises when not one of them can be reached
+            self.members = ms
+        else:
+            prov = get_provider(ctx.settings)
+            self.members = [_member(0, prov.name, prov.name, prov)]
+
+    @property
+    def local(self) -> bool:
+        return self.engine == "local"
+
+    @property
+    def name(self) -> str:
+        return "、".join(m["name"] for m in self.members if not m["error"])
+
+    @property
+    def px(self) -> int:
+        return self.ctx.settings.local.image_px if self.local else self.ctx.settings.cloud.image_px
+
+    def batch(self, n: int) -> int:
+        return 1 if self.local else n
+
+    def ask(self, purpose: str, system: str, parts: list, schema: dict, max_tokens: int | None = None, photos: int | None = None,
+            lead_only: bool = False) -> list[tuple[dict, dict, str]]:  # fmt: skip
+        """[(member, answer, model)], the lead first. A member that fails leaves; when none is left, CloudError."""
+        live = [m for m in self.members if not m["error"]][: 1 if lead_only else None]
+        kw = {"system": system, "parts": parts, "schema": schema, **({"max_tokens": max_tokens} if max_tokens else {})}
+        if self.local:
+            m = live[0]
+            try:
+                res = m["prov"].generate(**kw)
+            except local_vlm.LocalModelError:
+                m["fails"] += 1
+                if m["fails"] >= 5 and not m["calls"]:
+                    raise  # nothing works: say why rather than grind on
+                return []
+            m["calls"] += 1
+            m["seconds"] = round(m["seconds"] + res.seconds, 1)
+            return [(m, res.data, res.model)]
+        from . import seminar
+
+        got = seminar._ask_all(self.ctx, live, purpose, lambda t: kw, photos=photos, cid=self.cid)
+        if not got:
+            raise CloudError("；".join(f"{m['name']}：{m['error']}" for m in live if m["error"]) or "外部模型沒有回應。")
+        return [(m, got[m["i"]], m.get("served") or m.get("model") or m["provider"]) for m in live if m["i"] in got]
+
+    def used(self) -> list[dict]:
+        return [{k: m[k] for k in ("name", "error", "tokens_in", "tokens_out", "calls")} for m in self.members]
+
+
 # ------------------------------------------------------------------ contests
 
 
@@ -408,14 +527,14 @@ def normalise_rubric(d: dict, source: str) -> dict:
             "low": str(c.get("low", ""))[:200],
         })  # fmt: skip
     if len(crit) < 2:
-        raise CloudError("外部模型回傳的評分標準不完整，請再試一次。")
+        raise CloudError("模型回傳的評分標準不完整，請再試一次。")
     total = sum(c["weight"] for c in crit)
     for c in crit:
         c["weight"] = round(c["weight"] * 100 / total)
     crit[0]["weight"] += 100 - sum(c["weight"] for c in crit)  # rounding remainder
     return {
         "criteria": crit,
-        "judge_brief": str(d.get("judge_brief", ""))[:600],
+        "judge_brief": str(d.get("judge_brief") or DEFAULT_RUBRIC["judge_brief"])[:600],
         "pitfalls": [str(x)[:60] for x in (d.get("pitfalls") or [])][:8],
         "ideal": str(d.get("ideal", ""))[:300],
         "probes": _probes(d.get("probes"), 12),
@@ -447,11 +566,18 @@ def _local_probes(ctx: Ctx, c: dict) -> list[dict]:
     return [{"zh": theme, "en": theme}]
 
 
-def coach(ctx: Ctx, cid: int, use_cloud: bool = True) -> dict:
-    """Ask the external model for a rubric. Falls back to the built-in one when told to stay offline."""
+def coach(ctx: Ctx, cid: int, use_cloud: bool = True, engine: str | None = None) -> dict:
+    """A rubric for this contest, written by the external model (cloud), the on-device model (local), or the built-in one.
+
+    The on-device model is also shown the general rules from its own notebook, so the rubric and what it has learned
+    in seminars do not pull against each other; it carries the notebook into the scoring anyway.
+    """
     c = get(ctx, cid)
     b = c["brief"]
-    if not use_cloud:
+    engine = engine or ("cloud" if use_cloud else "builtin")
+    if engine not in ENGINES["rubric"]:
+        raise ValueError(engine)
+    if engine == "builtin":
         rubric = {**DEFAULT_RUBRIC, "probes": _local_probes(ctx, c), "avoid": [], "plan": []}
     else:
         known = brief_text(c, ctx)
@@ -475,10 +601,20 @@ def coach(ctx: Ctx, cid: int, use_cloud: bool = True) -> dict:
             "- avoid：3～5 個明顯離題或會被扣分的畫面，格式同上。\n"
             "- plan：用 3～5 句白話，告訴參賽者你會怎麼評他的照片（最重視什麼、什麼會扣分），讓他確認你理解得對不對。"
         )
-        prov = get_provider(ctx.settings)
-        res = prov.generate(system=COACH_SYSTEM, parts=[user], schema=RUBRIC_SCHEMA, max_tokens=8000)
-        log_call(ctx, res, prov.name, "coach", cid)
-        rubric = normalise_rubric(res.data, f"{prov.name}:{res.model}")
+        if engine == "local":
+            from . import notebook
+
+            rules = notebook.lines(notebook.general(notebook.current(ctx, "judge")["rules"]))
+            if rules:
+                user += f"\n\n你在研習中整理出的評審原則（評分時也會帶著，評分標準不要和它們衝突）：\n{rules}"
+            judge = LocalJudge(ctx)
+            res = judge.generate(system=COACH_SYSTEM, parts=[user], schema=RUBRIC_SCHEMA, max_tokens=3000)
+            rubric = normalise_rubric(res.data, f"local:{res.model}")
+        else:
+            prov = get_provider(ctx.settings)
+            res = prov.generate(system=COACH_SYSTEM, parts=[user], schema=RUBRIC_SCHEMA, max_tokens=8000)
+            log_call(ctx, res, prov.name, "coach", cid)
+            rubric = normalise_rubric(res.data, f"{prov.name}:{res.model}")
         if not rubric["probes"] and b["theme"]:
             rubric["probes"] = [{"zh": b["theme"], "en": b["theme"]}]
     rubric["id"] = hashlib.sha1(json.dumps(rubric, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:10]
@@ -657,9 +793,9 @@ def _teacher_schema(rubric: dict, extra: dict[str, dict]) -> dict:
     }
 
 
-def _photo_parts(ctx: Ctx, ids: list[int]) -> list:
+def _photo_parts(ctx: Ctx, ids: list[int], px: int | None = None) -> list:
     parts = []
-    px = ctx.settings.cloud.image_px
+    px = px or ctx.settings.cloud.image_px
     for pid in ids:
         parts += [f"照片編號 {pid}：", Img(ctx.look_bytes(pid, px))]
     return parts
@@ -780,13 +916,46 @@ def _critique(ctx: Ctx, rubric: dict, ph: dict, model: str) -> tuple[dict, float
     return rec, weighted_total(rubric, scores)
 
 
+def _answers(got: list[tuple[dict, dict, str]], batch: list[int]) -> dict[int, list[tuple[dict, dict, str]]]:
+    """Each photo's critiques, the lead's first. A lone photo is taken to be the one asked about, whatever id came back."""
+    out: dict[int, list] = {}
+    valid = set(batch)
+    for m, data, model in got:
+        items = [ph for ph in data.get("photos", []) if isinstance(ph, dict)]
+        if len(batch) == 1 and items and not any(ph.get("id") == batch[0] for ph in items):
+            items = [{**items[0], "id": batch[0]}]  # small models get the number wrong; there was only one photo
+        for ph in items:
+            if ph.get("id") in valid and all(x[0] is not m for x in out.get(ph["id"], [])):
+                out.setdefault(ph["id"], []).append((m, ph, model))
+    return out
+
+
+def _combined(ctx: Ctx, rubric: dict, answers: list[tuple[dict, dict, str]]) -> tuple[dict, float]:
+    """One critique from one judge or several: the lead's words, everyone's scores averaged."""
+    m0, ph0, model0 = answers[0]
+    rec, total = _critique(ctx, rubric, ph0, model0)
+    rec["by"] = m0["name"]
+    if len(answers) > 1:
+        per = []
+        for m, ph, _ in answers:
+            sc = {cr["key"]: local_vlm.clamp_score(ph.get(cr["key"])) for cr in rubric["criteria"]}
+            per.append((m, sc, weighted_total(rubric, sc), str(ph.get("strengths", "")).strip()[:160]))
+        rec["scores"] = {cr["key"]: round(sum(x[1][cr["key"]] for x in per) / len(per), 1) for cr in rubric["criteria"]}
+        total = round(sum(x[2] for x in per) / len(per), 1)
+        rec["panel"] = [{"name": m["name"], "total": t, "strengths": st} for m, _, t, st in per]
+    return rec, total
+
+
 def calibrate(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: Cancelled = lambda: False) -> dict:
     c = get(ctx, cid)
     rubric = c["rubric"]
+    engine = engines(c)["calibrate"]
+    if engine == "skip":
+        raise ValueError("這場比賽設定成不校準。要校準，先在「評審方式」選外部模型或評審團。")
     sample = calibration_sample(ctx, cid, int(c["brief"]["sizes"]["calibration"]))
     if len(sample) < 4:
         raise ValueError("地端評分的照片太少，無法校準。請先完成地端評審。")
-    prov = get_provider(ctx.settings)
+    jury = Jury(ctx, engine, cid)
     from . import retouch
 
     # The full critique is asked for now, so a photo judged here never has to be uploaded again for the finals.
@@ -798,33 +967,29 @@ def calibrate(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelle
     )
     batches = [sample[i : i + TEACHER_BATCH] for i in range(0, len(sample), TEACHER_BATCH)]
     got = 0
-    progress(0, len(sample), f"外部評審校準（{prov.name}）")
+    progress(0, len(sample), f"外部評審校準（{jury.name}）")
     for batch in batches:
         if cancelled():
             break
-        res = prov.generate(system=TEACHER_SYSTEM, parts=[intro, *_photo_parts(ctx, batch)], schema=schema)
-        log_call(ctx, res, prov.name, "calibrate", cid)
-        valid = set(batch)
-        for ph in res.data.get("photos", []):
-            if ph.get("id") not in valid:
-                continue
-            rec, total = _critique(ctx, rubric, ph, res.model)
+        answers = _answers(jury.ask("calibrate", TEACHER_SYSTEM, [intro, *_photo_parts(ctx, batch, jury.px)], schema, photos=len(batch)), batch)
+        for pid, ans in answers.items():
+            rec, total = _combined(ctx, rubric, ans)
             ctx.db.run(
                 "UPDATE contest_scores SET teacher=?, teacher_total=?, teacher_look=? WHERE contest_id=? AND photo_id=?",
-                (json.dumps(rec, ensure_ascii=False), total, ctx.look_key(ph["id"]), cid, ph["id"]),
+                (json.dumps(rec, ensure_ascii=False), total, ctx.look_key(pid), cid, pid),
             )
             got += 1
-        progress(got, len(sample), f"外部評審校準（{prov.name}）")
+        progress(got, len(sample), f"外部評審校準（{jury.name}）")
 
     rows = _paired(ctx, cid)
     if len(rows) < 4:
         raise CloudError("外部模型回傳的評分太少，無法校準，請再試一次。")
     cal = _fit(ctx, cid, rubric, rows)
-    cal.update({"provider": prov.name, "at": time.time(), "rounds": [_round(cal, "第一輪")]})
+    cal.update({"provider": jury.name, "engine": engine, "at": time.time(), "rounds": [_round(cal, "第一輪")]})
 
-    # Second, text-only pass: the teacher reads both sets of scores and coaches the local judge.
+    # Second, text-only pass: the lead teacher reads both sets of scores and coaches the local judge.
     try:
-        cal["notes"], cal["observations"] = _coach_notes(ctx, cid, c, rows, prov)
+        cal["notes"], cal["observations"] = _coach_notes(ctx, cid, c, rows, jury)
     except CloudError:
         cal["notes"], cal["observations"] = "", []
     _save(ctx, cid, calibration=cal)
@@ -869,7 +1034,7 @@ def refit(ctx: Ctx, cid: int, label: str) -> dict:
     return cal
 
 
-def _coach_notes(ctx: Ctx, cid: int, c: dict, rows, prov) -> tuple[str, list[str]]:
+def _coach_notes(ctx: Ctx, cid: int, c: dict, rows, jury: "Jury") -> tuple[str, list[str]]:
     rubric = c["rubric"]
     names = "、".join(f"{cr['key']}={cr['name']}" for cr in rubric["criteria"])
     lines = []
@@ -893,9 +1058,11 @@ def _coach_notes(ctx: Ctx, cid: int, c: dict, rows, prov) -> tuple[str, list[str
         "required": ["notes", "observations"],
         "additionalProperties": False,
     }
-    res = prov.generate(system=TEACHER_SYSTEM, parts=[user], schema=schema, max_tokens=6000)
-    log_call(ctx, res, prov.name, "coach_notes", cid)
-    return str(res.data.get("notes", ""))[:500], [str(x)[:200] for x in res.data.get("observations", [])][:5]
+    got = jury.ask("coach_notes", TEACHER_SYSTEM, [user], schema, max_tokens=6000, lead_only=True)
+    if not got:
+        return "", []
+    d = got[0][1]
+    return str(d.get("notes", ""))[:500], [str(x)[:200] for x in d.get("observations", [])][:5]
 
 
 # ------------------------------------------------------------- step 4: finals
@@ -960,7 +1127,7 @@ def finalists(ctx: Ctx, cid: int) -> list[int]:
     return _cap(rows, cap, limit)
 
 
-def _triage(ctx: Ctx, c: dict, ids: list[int], prov, cancelled: Cancelled) -> None:
+def _triage(ctx: Ctx, c: dict, ids: list[int], jury: "Jury", cancelled: Cancelled) -> None:
     """The external model looks at numbered contact sheets and names the photos worth a full-size look."""
     from PIL import Image
 
@@ -1005,12 +1172,11 @@ def _triage(ctx: Ctx, c: dict, ids: list[int], prov, cancelled: Cancelled) -> No
         "required": ["picks"],
         "additionalProperties": False,
     }
-    res = prov.generate(system=TEACHER_SYSTEM, parts=parts, schema=schema)
-    log_call(ctx, res, prov.name, "triage", cid, photos=len(ids))
+    got = jury.ask("triage", TEACHER_SYSTEM, parts, schema, photos=len(ids), lead_only=True)  # a glance: one teacher is enough
     by_no = {n: pid for pid, n in number.items()}
     out: dict[int, dict] = {pid: {"picked": False, "no": number[pid]} for pid in ids}
     rank = 0
-    for it in res.data.get("picks", []):
+    for it in (got[0][1] if got else {}).get("picks", []):
         pid = by_no.get(it.get("no"))
         if pid is None or out[pid]["picked"]:
             continue
@@ -1030,19 +1196,40 @@ def outgoing(ctx: Ctx, cid: int, step: str) -> dict:
     sizes = c["brief"]["sizes"]
     one = estimate_image_tokens(ctx.settings.cloud.image_px)
     sheet = estimate_image_tokens(1568)
+    if step not in ("calibrate", "finals"):
+        raise KeyError(step)
+    engine = engines(c)[step]
+    judges = _judges(ctx, engine)
+    n = max(len(judges), 1)
+    base = {"engine": engine, "judges": judges}
     if step == "calibrate":
         ids = calibration_sample(ctx, cid, int(sizes["calibration"]))
-        return {"photo_ids": ids, "mode": "full", "est_tokens": len(ids) * (one + 450) + 3500}
-    if step != "finals":
-        raise KeyError(step)
+        return {**base, "photo_ids": ids, "mode": "full", "est_tokens": n * len(ids) * (one + 450) + 3500}
+    if engine == "local":
+        ids = finalists(ctx, cid)
+        return {**base, "photo_ids": ids, "mode": "local", "est_tokens": 0}
     tri = triage_candidates(ctx, cid)
     if tri:
         sheets = math.ceil(len(tri) / SHEET_TILES)
         full = min(int(sizes["finals"]), len(tri))
-        est = sheets * sheet + len(tri) * 90 + full * (one + 450) + sheet + 4000
-        return {"photo_ids": tri, "mode": "sheets", "sheets": sheets, "full": full, "est_tokens": est}
+        est = sheets * sheet + len(tri) * 90 + n * (full * (one + 450) + sheet) + 4000  # the contact sheets go to the lead only
+        return {**base, "photo_ids": tri, "mode": "sheets", "sheets": sheets, "full": full, "est_tokens": est}
     ids = finalists(ctx, cid)
-    return {"photo_ids": ids, "mode": "full", "est_tokens": len(ids) * (one + 450) + sheet + 3000}
+    return {**base, "photo_ids": ids, "mode": "full", "est_tokens": n * (len(ids) * (one + 450) + sheet) + 3000}
+
+
+def _judges(ctx: Ctx, engine: str) -> list[str]:
+    """Who would judge, by name, without calling anyone."""
+    from . import cloud, seminar
+
+    if engine == "local":
+        return [f"地端 {local_vlm.LocalVLM(ctx.settings.local, role='judge').model}"]
+    if engine == "panel":
+        return [t["name"] + ("" if t["ready"] else "（還不能用）") for t in seminar._panel(ctx)]
+    try:
+        return [cloud.describe(cloud.spec_of(ctx.settings))]
+    except CloudError:
+        return []
 
 
 def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: Cancelled = lambda: False) -> dict:
@@ -1055,22 +1242,25 @@ def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: 
     rubric, b = c["rubric"], c["brief"]
     if not ctx.db.val("SELECT COUNT(*) FROM contest_scores WHERE contest_id=? AND local_total IS NOT NULL", (cid,)):
         raise ValueError("還沒有入圍照片。請先完成地端評審。")
-    prov = get_provider(ctx.settings)
+    engine = engines(c)["finals"]
+    jury = Jury(ctx, engine, cid)
+    who = "地端決選" if jury.local else "外部評審決選"
     ctx.db.run("UPDATE contest_scores SET final=NULL, final_total=NULL, final_rank=NULL, triage=NULL WHERE contest_id=?", (cid,))
 
-    tri = triage_candidates(ctx, cid)
+    tri = [] if jury.local else triage_candidates(ctx, cid)  # a small model cannot read sixteen numbered thumbnails reliably
     if tri:
-        progress(0, 3, f"外部評審看縮圖總表（{len(tri)} 張候選，{prov.name}）")
-        _triage(ctx, c, tri, prov, cancelled)
+        progress(0, 3, f"外部評審看縮圖總表（{len(tri)} 張候選，{jury.name}）")
+        _triage(ctx, c, tri, jury, cancelled)
         if cancelled():
             return {"cancelled": True}
     ids = finalists(ctx, cid)
 
-    # A photo the external model already critiqued during calibration is not uploaded a second time.
+    # A photo the same judges already critiqued during calibration is not uploaded a second time.
     # Unless it has been edited since: then what was critiqued is no longer what would be entered.
+    same = (c.get("calibration") or {}).get("engine", "cloud") == engine
     seen = {r["photo_id"]: (json.loads(r["teacher"]), r["teacher_total"]) for r in ctx.db.all(
         "SELECT photo_id, teacher, teacher_total, teacher_look FROM contest_scores WHERE contest_id=? AND teacher IS NOT NULL", (cid,))
-        if (r["teacher_look"] or "") == ctx.look_key(r["photo_id"])}  # fmt: skip
+        if same and (r["teacher_look"] or "") == ctx.look_key(r["photo_id"])}  # fmt: skip
     reused = [pid for pid in ids if pid in seen and "strengths" in seen[pid][0]]
     for pid in reused:
         rec, total = seen[pid]
@@ -1086,24 +1276,26 @@ def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: 
         "回傳的 id 必須是照片編號。"
     )
     done, total_steps = len(reused), len(ids) + 1
-    progress(done, total_steps, f"外部評審決選（{prov.name}）")
-    for i in range(0, len(todo), FINAL_BATCH):
+    progress(done, total_steps, f"{who}（{jury.name}）")
+    step = jury.batch(FINAL_BATCH)
+    for i in range(0, len(todo), step):
         if cancelled():
             return {"cancelled": True}
-        batch = todo[i : i + FINAL_BATCH]
-        res = prov.generate(system=TEACHER_SYSTEM, parts=[intro, *_photo_parts(ctx, batch)], schema=schema)
-        log_call(ctx, res, prov.name, "finals", cid)
-        valid = set(batch)
-        for ph in res.data.get("photos", []):
-            if ph.get("id") not in valid:
-                continue
-            rec, total = _critique(ctx, rubric, ph, res.model)
+        batch = todo[i : i + step]
+        system = TEACHER_SYSTEM
+        if jury.local:  # what the on-device model has learned in seminars, chosen for this photo
+            from . import seminar
+
+            system += seminar.guide(ctx, batch[0])
+        answers = _answers(jury.ask("finals", system, [intro, *_photo_parts(ctx, batch, jury.px)], schema, photos=len(batch)), batch)
+        for pid, ans in answers.items():
+            rec, total = _combined(ctx, rubric, ans)
             ctx.db.run(
                 "UPDATE contest_scores SET final=?, final_total=?, final_look=? WHERE contest_id=? AND photo_id=?",
-                (json.dumps(rec, ensure_ascii=False), total, ctx.look_key(ph["id"]), cid, ph["id"]),
+                (json.dumps(rec, ensure_ascii=False), total, ctx.look_key(pid), cid, pid),
             )
         done += len(batch)
-        progress(done, total_steps, f"外部評審決選（{prov.name}）")
+        progress(done, total_steps, f"{who}（{jury.name}）")
 
     ranked = ctx.db.all(
         "SELECT photo_id, final, final_total FROM contest_scores WHERE contest_id=? AND final_total IS NOT NULL "
@@ -1111,14 +1303,14 @@ def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: 
         (cid,),
     )
     if not ranked:
-        raise CloudError("外部模型沒有回傳入圍照片的評分，請再試一次。")
+        raise CloudError("評審沒有回傳入圍照片的評分，請再試一次。")
 
     # Jury round: the strongest few side by side on one sheet. Ranking needs comparison, not a second full upload.
     picks = int(b["sizes"]["picks"])
-    jury = ranked[: max(JURY_SIZE, picks + 2)]
-    summary = {"overall": "", "ranking": [], "provider": prov.name, "at": time.time(), "reused": len(reused),
+    top = ranked[: max(JURY_SIZE, picks + 2)]
+    summary = {"overall": "", "ranking": [], "provider": jury.name, "engine": engine, "at": time.time(), "reused": len(reused),
                "triaged": len(tri)}  # fmt: skip
-    if len(jury) >= 2 and not cancelled():
+    if len(top) >= 2 and not cancelled():
         jschema = {
             "type": "object",
             "properties": {
@@ -1137,30 +1329,36 @@ def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: 
             "additionalProperties": False,
         }
         lines = []
-        for n, r in enumerate(jury, 1):
+        for n, r in enumerate(top, 1):
             f = json.loads(r["final"])
             lines.append(f"{n}.《{f.get('title') or '未命名'}》個別評分 {r['final_total']:.0f}｜優點：{f.get('strengths', '')}｜可能扣分：{f.get('weaknesses', '')}")
-        sheet = editing.contact_sheet([Image.open(ctx.preview(r["photo_id"], 1024)) for r in jury],
-                                      list(range(1, len(jury) + 1)), cols=4, cell=512)  # fmt: skip
-        juser = (
+        ask = (
             f"比賽主題：{b['theme'] or '一般攝影比賽'}\n比賽規則：{b['rules'] or '（無）'}\n理想的得獎作品：{rubric['ideal']}\n\n"
-            f"下面這張總表是分數最高的 {len(jury)} 張入圍照片，左上角有編號。每一張你都已經個別看過，評語如下：\n"
+            + (f"下面這張總表是分數最高的 {len(top)} 張入圍照片，左上角有編號。每一張你都已經個別看過，評語如下：\n" if not jury.local
+               else f"下面是分數最高的 {len(top)} 張入圍照片，每一張你都已經個別看過，評語如下：\n")
             + "\n".join(lines)
-            + "\n\n請把它們放在一起比較，排出名次：\n"
-            "- ranking：由第一名排到最後一名，全部都要列出，no 是總表上的編號，why 用一句話說明它排在這個位置的理由。\n"
-            f"- overall：給參賽者的總評與投稿建議（建議投哪 {picks} 張、理由、要注意什麼），200 字以內。提到照片時請用作品名稱。"
-        )
+        )  # fmt: skip
         try:
-            res = prov.generate(system=TEACHER_SYSTEM, parts=[juser, Img(imaging.jpeg_bytes(sheet, 88))], schema=jschema)
-            log_call(ctx, res, prov.name, "jury", cid, photos=len(jury))
-            seen_no, order = set(), []
-            for it in res.data.get("ranking", []):
-                n = it.get("no")
-                if isinstance(n, int) and 1 <= n <= len(jury) and n not in seen_no:
-                    seen_no.add(n)
-                    order.append({"id": jury[n - 1]["photo_id"], "why": str(it.get("why", ""))[:300]})
-            summary["ranking"] = order
-            summary["overall"] = str(res.data.get("overall", ""))[:800]
+            if jury.local:
+                # A small model cannot weigh eight pictures on one sheet against each other: the individual scores
+                # decide the order, and it writes the advice from its own critiques.
+                schema = {"type": "object", "properties": {"overall": {"type": "string"}}, "required": ["overall"], "additionalProperties": False}
+                got = jury.ask("jury", TEACHER_SYSTEM, [ask + f"\n\n請寫 overall：給參賽者的總評與投稿建議（建議投哪 {picks} 張、理由、要注意什麼），"
+                                                           "200 字以內。提到照片時請用作品名稱。"], schema, max_tokens=900)  # fmt: skip
+                summary["overall"] = str(got[0][1].get("overall", ""))[:800] if got else ""
+            else:
+                sheet = editing.contact_sheet([Image.open(ctx.preview(r["photo_id"], 1024)) for r in top],
+                                              list(range(1, len(top) + 1)), cols=4, cell=512)  # fmt: skip
+                juser = ask + (
+                    "\n\n請把它們放在一起比較，排出名次：\n"
+                    "- ranking：由第一名排到最後一名，全部都要列出，no 是總表上的編號，why 用一句話說明它排在這個位置的理由。\n"
+                    f"- overall：給參賽者的總評與投稿建議（建議投哪 {picks} 張、理由、要注意什麼），200 字以內。提到照片時請用作品名稱。"
+                )
+                got = jury.ask("jury", TEACHER_SYSTEM, [juser, Img(imaging.jpeg_bytes(sheet, 88))], jschema, photos=len(top))
+                summary["ranking"] = _borda(top, [d.get("ranking", []) for _, d, _ in got])
+                summary["overall"] = str(got[0][1].get("overall", ""))[:800] if got else ""
+                if len(got) > 1:
+                    summary["voters"] = [m["name"] for m, _, _ in got]
         except CloudError as e:
             summary["overall"] = f"（比較排名失敗：{e}。以下名次依個別分數排列。）"
     progress(total_steps, total_steps, "完成")
@@ -1174,6 +1372,28 @@ def finals(ctx: Ctx, cid: int, progress: Progress = lambda *a: None, cancelled: 
     summary["picks"] = order_ids[:picks]
     _save(ctx, cid, summary=summary)
     return summary
+
+
+def _borda(top, rankings: list[list[dict]]) -> list[dict]:
+    """The judges' orders made one: each place is worth points, first most. A photo a judge left out ranks below the ones
+    it named, in order of score. The reason shown is from the first judge who gave one."""
+    n = len(top)
+    points = [0.0] * n
+    why: dict[int, str] = {}
+    for ranking in rankings:
+        order: list[int] = []
+        for it in ranking:
+            k = it.get("no") if isinstance(it, dict) else None
+            if isinstance(k, int) and 1 <= k <= n and k - 1 not in order:
+                order.append(k - 1)
+                why.setdefault(k - 1, str(it.get("why", ""))[:300])
+        order += [i for i in range(n) if i not in order]  # top is already in score order
+        for place, i in enumerate(order):
+            points[i] += n - place
+    if not rankings:
+        return []
+    best = sorted(range(n), key=lambda i: (-points[i], -top[i]["final_total"], i))
+    return [{"id": top[i]["photo_id"], "why": why.get(i, "")} for i in best]
 
 
 # ------------------------------------------------------------------- results
@@ -1194,7 +1414,9 @@ def state(ctx: Ctx, cid: int) -> dict:
         "library_photos": ctx.db.val("SELECT COUNT(*) FROM photos WHERE error IS NULL") or 0,
         "pool": len(pool),
         "scored_local": scored, "scored_teacher": n["t"] or 0, "scored_final": n["f"] or 0, "scored_triage": n["g"] or 0,
-        "triage_next": triage_size(c, scored),
+        "triage_next": 0 if engines(c)["finals"] == "local" else triage_size(c, scored),
+        "engines": engines(c),
+        "panel": _judges(ctx, "panel"),
         "usage": usage(ctx, cid),
         "image_tokens": estimate_image_tokens(ctx.settings.cloud.image_px),
     })  # fmt: skip
