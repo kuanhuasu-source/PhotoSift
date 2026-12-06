@@ -317,6 +317,7 @@ MIGRATIONS = {
     "knowledge": {"kind": "TEXT NOT NULL DEFAULT 'judge'", "model": "TEXT"},  # model: the on-device model in use when the version was written
     "contest_scores": {"triage": "TEXT", "local_look": "TEXT", "teacher_look": "TEXT", "final_look": "TEXT"},         # json: what the external model said on the contact sheet
     "contests": {"submission": "TEXT"},           # json: packaging settings and a log of packages built
+    "exhibition_works": {"layout": "TEXT"},       # photobook: fit | full | spread; NULL lets the page decide
     "cloud_calls": {"photos": "INTEGER NOT NULL DEFAULT 0"},  # photos shown, counting each tile of a contact sheet
 }
 

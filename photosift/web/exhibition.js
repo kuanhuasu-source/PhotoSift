@@ -7,11 +7,18 @@ const when = (ts) => new Date(ts * 1000).toLocaleString('zh-TW', { hour12: false
 const ORIENT = { both: '橫式直式都可以', landscape: '只能橫式', portrait: '只能直式' };
 const EXIF = [['all', '全部保留（含 GPS 位置）'], ['no_gps', '保留，但移除 GPS 位置'], ['none', '全部移除']];
 const MARK = { ok: '✓', warn: '!', error: '✕' };
-const BLANK = { name: '', spec: { count: 20, frame_w: 75, frame_h: 50, orientation: 'both', author: '', desc_max: 80 } };
+const BLANK = { name: '', spec: { kind: 'exhibition', count: 20, frame_w: 75, frame_h: 50, orientation: 'both', author: '', desc_max: 80, book_w: 28, book_h: 21, captions: 'index' } };
+const BOOK_BLANK = { name: '', spec: { ...BLANK.spec, kind: 'book', count: 24 } };
+// trim sizes most photobook printers offer, width then height in centimetres
+const SIZES = [[28, 21, '28×21 橫式'], [21, 28, '21×28 直式'], [25, 20, '25×20 橫式'], [20, 20, '20×20 方形'], [30, 30, '30×30 大方形']];
+const CAPTIONS = [['index', '集中在書末的作品索引'], ['page', '印在每張照片下方'], ['none', '不印文字']];
+const LAYOUT = { auto: '自動', fit: '置中留白', full: '滿版', spread: '跨頁' };
 
-function PrintChip({ p }) {
+function PrintChip({ p, book }) {
   const tone = p.level === 'ok' ? 'local' : p.level === 'soft' ? '' : 'bad';
-  return html`<span class="chip ${tone}" title="印成畫框大小時每英吋的像素數。150 以上近看也清楚，100 到 150 站近會略軟。">
+  const tip = book ? '印在書頁上時每英吋的像素數。300 以上最清楚，200 到 300 拿在手上看會略軟。'
+    : '印成畫框大小時每英吋的像素數。150 以上近看也清楚，100 到 150 站近會略軟。';
+  return html`<span class="chip ${tone}" title=${tip}>
     ${p.level === 'low' ? '! ' : ''}${p.dpi} dpi${p.orientation === 'portrait' ? '・直式' : ''}${p.trim > 0.01 ? `・裁 ${Math.round(p.trim * 100)}%` : ''}</span>`;
 }
 
@@ -19,19 +26,34 @@ function Form({ initial, onClose, onSaved }) {
   const [f, setF] = useState(JSON.parse(JSON.stringify(initial)));
   const [busy, setBusy] = useState(false);
   const sp = (k, v) => setF({ ...f, spec: { ...f.spec, [k]: v } });
+  const book = f.spec.kind === 'book';
+  const size = SIZES.find(([w, h]) => w === +f.spec.book_w && h === +f.spec.book_h) ? `${f.spec.book_w}x${f.spec.book_h}` : 'custom';
+  const pickSize = (v) => { if (v !== 'custom') { const [w, h] = v.split('x').map(Number); setF({ ...f, spec: { ...f.spec, book_w: w, book_h: h } }); } };
   const save = async () => {
     setBusy(true);
     try {
       onSaved(f.id ? await api('/exhibitions/' + f.id, { method: 'PUT', body: { name: f.name, spec: f.spec } }) : await api('/exhibitions', { body: f }));
     } catch (e) { fail(e); setBusy(false); }
   };
-  return html`<${Dialog} title=${f.id ? '展覽設定' : '新增展覽'} onClose=${onClose}
+  return html`<${Dialog} title=${(f.id ? '' : '新增') + (book ? '攝影集' : '展覽') + (f.id ? '設定' : '')} onClose=${onClose}
     footer=${html`<button class="btn" onClick=${onClose}>取消</button>
       <button class="btn primary" disabled=${busy || !f.name.trim()} onClick=${save}>${f.id ? '儲存' : '建立'}</button>`}>
     <div class="stack">
-      <div class="field"><span>展覽名稱</span><input type="text" value=${f.name} placeholder="2026 員工攝影展" onInput=${(e) => setF({ ...f, name: e.target.value })} /></div>
-      <div class="field"><span>創作者姓名（會印在每張說明牌上）</span><input type="text" maxlength="40" value=${f.spec.author} onInput=${(e) => sp('author', e.target.value)} /></div>
-      <div class="row wrap top gap-l">
+      <div class="seg"><button class=${book ? '' : 'on'} onClick=${() => sp('kind', 'exhibition')}>展覽：印成作品掛在牆上</button>
+        <button class=${book ? 'on' : ''} onClick=${() => sp('kind', 'book')}>攝影集：排成一本書</button></div>
+      ${f.id && html`<p class="small muted">切換後主題、策展結果和作品說明都會保留，只有輸出的方式不同。</p>`}
+      <div class="field"><span>${book ? '攝影集名稱（封面用策展人取的系列名稱，還沒策展時用這個）' : '展覽名稱'}</span><input type="text" value=${f.name} placeholder=${book ? '2026 旅行攝影集' : '2026 員工攝影展'} onInput=${(e) => setF({ ...f, name: e.target.value })} /></div>
+      <div class="field"><span>創作者姓名（${book ? '印在封面和書名頁' : '會印在每張說明牌上'}）</span><input type="text" maxlength="40" value=${f.spec.author} onInput=${(e) => sp('author', e.target.value)} /></div>
+      ${book ? html`<div class="row wrap top gap-l">
+        <div class="field" style="width:120px"><span>收錄張數</span><input type="number" min="1" value=${f.spec.count} onChange=${(e) => sp('count', +e.target.value)} /></div>
+        <div class="field" style="width:160px"><span>開本</span><select value=${size} onChange=${(e) => pickSize(e.target.value)}>
+          ${SIZES.map(([w, h, l]) => html`<option value=${`${w}x${h}`}>${l}</option>`)}<option value="custom">自訂</option></select></div>
+        <div class="field" style="width:110px"><span>寬（公分）</span><input type="number" min="5" value=${f.spec.book_w} onChange=${(e) => sp('book_w', +e.target.value)} /></div>
+        <div class="field" style="width:110px"><span>高（公分）</span><input type="number" min="5" value=${f.spec.book_h} onChange=${(e) => sp('book_h', +e.target.value)} /></div>
+        <div class="field" style="width:200px"><span>作品名稱與說明</span><select value=${f.spec.captions} onChange=${(e) => sp('captions', e.target.value)}>
+          ${CAPTIONS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></div>
+      </div>
+      <p class="small muted">開本是一頁的大小。請以印刷廠提供的規格為準；橫式的書最適合橫拍的照片，方形的書直式橫式都好排。</p>` : html`<div class="row wrap top gap-l">
         <div class="field" style="width:120px"><span>作品張數</span><input type="number" min="1" value=${f.spec.count} onChange=${(e) => sp('count', +e.target.value)} /></div>
         <div class="field" style="width:120px"><span>畫框長邊（公分）</span><input type="number" min="5" value=${f.spec.frame_w} onChange=${(e) => sp('frame_w', +e.target.value)} /></div>
         <div class="field" style="width:120px"><span>畫框短邊（公分）</span><input type="number" min="5" value=${f.spec.frame_h} onChange=${(e) => sp('frame_h', +e.target.value)} /></div>
@@ -39,7 +61,7 @@ function Form({ initial, onClose, onSaved }) {
           ${Object.entries(ORIENT).map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></div>
         <div class="field" style="width:150px"><span>作品說明字數上限</span><input type="number" min="20" step="10" value=${f.spec.desc_max} onChange=${(e) => sp('desc_max', +e.target.value)} /></div>
       </div>
-      <p class="small muted">畫框固定時，直式照片能不能展出要看主辦單位讓不讓畫框轉 90 度。不確定就先選「都可以」，直式的作品會標示出來。</p>
+      <p class="small muted">畫框固定時，直式照片能不能展出要看主辦單位讓不讓畫框轉 90 度。不確定就先選「都可以」，直式的作品會標示出來。</p>`}
     </div>
   <//>`;
 }
@@ -91,14 +113,15 @@ export function Exhibitions({ id }) {
   const dlg = form && html`<${Form} initial=${form} onClose=${() => setForm(null)} onSaved=${(x) => { setForm(null); load(); go('exhibit', x.id); }} />`;
   if (id) return html`<div class="page"><${Exhibition} key=${id} id=${id} onEdit=${setForm} onDeleted=${() => { load(); go('exhibit'); }} />${dlg}</div>`;
   return html`<div class="page">
-    <div class="page-head"><div class="grow"><h1>展覽</h1>
+    <div class="page-head"><div class="grow"><h1>展覽與攝影集</h1>
       <span class="sub">個展要的不是二十張最好的照片，而是二十張放在一起成立的照片。這裡從相片庫找出系列、請策展人選片排序，再準備說明牌和個人簡介。</span></div>
+      <button class="btn" onClick=${() => setForm(BOOK_BLANK)}>新增攝影集</button>
       <button class="btn primary" onClick=${() => setForm(BLANK)}>新增展覽</button></div>
     ${status && !status.analysed && html`<div class="empty"><p>先到「圖庫」加入資料夾並分析。</p></div>`}
-    ${list && list.length === 0 && html`<div class="empty"><p>還沒有展覽。按「新增展覽」開始，預設是 20 張作品、75×50 公分的畫框。</p></div>`}
+    ${list && list.length === 0 && html`<div class="empty"><p>還沒有展覽或攝影集。按「新增展覽」開始，預設是 20 張作品、75×50 公分的畫框；按「新增攝影集」則是 24 張、28×21 公分的橫式書。選主題、策展和寫文字的方式兩者相同，只有最後輸出不同。</p></div>`}
     <div class="outings">${(list || []).map((x) => html`<div class="outing" key=${x.id} onClick=${() => go('exhibit', x.id)}>
       ${x.cover_id ? html`<img loading="lazy" src=${thumb(x.cover_id)} alt="" />` : html`<div class="noimg"></div>`}
-      <div class="stack gap-s grow"><b class="ellipsis">${x.name}</b>
+      <div class="stack gap-s grow"><b class="ellipsis">${x.kind === 'book' && html`<span class="chip">攝影集</span> `}${x.name}</b>
         <span class="small muted">${x.series ? `系列：${x.series}` : '還沒有選定主題'}</span>
         <span class="small ${x.works === x.count ? '' : 'faint'}">${x.works} / ${x.count} 張</span></div></div>`)}</div>
     ${dlg}
@@ -121,6 +144,7 @@ function Work({ w, x, last, local, asking, reserves, onPatch, onArrange, onAsk, 
   useEffect(() => { setDesc(w.description || ''); }, [w.description]);
   const answer = (ix, a) => onPatch({ questions: w.questions.map((q, k) => (k === ix ? { ...q, a } : q)) });
   const max = x.spec.desc_max;
+  const page = x.book && x.book.pages.find((p) => p.photo_id === w.photo_id && !p.half);
   return html`<div class="entry">
     <div class="no">${w.no}
       <div class="stack gap-s" style="margin-top:8px;align-items:center">
@@ -129,7 +153,11 @@ function Work({ w, x, last, local, asking, reserves, onPatch, onArrange, onAsk, 
       </div></div>
     <div class="stack gap-s">
       <img loading="lazy" src=${w.use_edit ? `/api/edit/${w.photo_id}/render?r=saved&px=1024&v=${w.level ? w.level.turn : 0}` : thumb(w.photo_id, true)} alt="" onClick=${onOpen} />
-      <div class="row wrap gap-s"><${PrintChip} p=${w.print} />
+      <div class="row wrap gap-s"><${PrintChip} p=${w.print} book=${!!x.book} />
+        ${x.book && html`<select class="layout" title="這張在書裡怎麼放：置中留白四周有邊；滿版印到紙邊，會裁掉一點；跨頁橫跨左右兩頁，中間是裝訂線"
+          value=${w.layout || 'auto'} onChange=${(e) => onPatch({ layout: e.target.value })}>
+          ${Object.entries(LAYOUT).map(([k, l]) => html`<option value=${k}>${k === 'auto' ? `自動（${LAYOUT[w.print.layout]}）` : l}</option>`)}</select>`}
+        ${x.book && page && html`<span class="chip" title="攝影集裡的頁碼。奇數頁在右邊，偶數頁在左邊">第 ${page.n}${w.print.layout === 'spread' ? `–${page.n + 1}` : ''} 頁</span>`}
         <button class="btn sm" onClick=${onEdit} title="調整曝光與顏色、裁切，或用「轉正」和水平格線對齊地平線"><${Icon} name="edit" size=${13} /> ${w.edited ? '繼續後製' : '後製與裁切'}</button></div>
       ${w.level && w.level.lean && html`<div class="row wrap gap-s"><span class="chip bad" title="程式量到的角度。量測只在有地平線或建築直線的照片上可靠">水平歪了約 ${Math.abs(w.level.turn).toFixed(1)}°</span>
         <button class="btn sm primary" onClick=${onLevel}>轉正</button></div>`}
@@ -157,12 +185,66 @@ function Work({ w, x, last, local, asking, reserves, onPatch, onArrange, onAsk, 
           <input type="text" placeholder="或用自己的話回答" value=${q.options.includes(q.a) ? '' : q.a} onChange=${(e) => answer(k, e.target.value.trim())} /></div>`)}
       </div>
       <div class="field">
-        <div class="row"><span class="grow small muted">作品說明（印在說明牌上）</span><span class="count ${desc.length > max ? 'over' : ''}">${desc.length} / ${max} 字</span></div>
+        <div class="row"><span class="grow small muted">作品說明（${!x.book ? '印在說明牌上' : x.spec.captions === 'page' ? '印在照片下方' : x.spec.captions === 'index' ? '印在書末的作品索引' : '這本書設定成不印文字'}）</span><span class="count ${desc.length > max ? 'over' : ''}">${desc.length} / ${max} 字</span></div>
         <textarea rows="3" placeholder="按下方的按鈕請模型起草，或自己寫" value=${desc}
           onInput=${(e) => setDesc(e.target.value)} onBlur=${() => desc.trim() !== (w.description || '') && onPatch({ description: desc })}></textarea>
       </div>
     </div>
   </div>`;
+}
+
+function Packages({ x, base }) {
+  return x.packages.length > 0 && html`<div>${[...x.packages].reverse().map((p) => html`<div class="row small pkgrow" key=${p.at}>
+    <span class="chip local">${p.kind === 'book' ? '印刷檔' : '交件'}</span><span>${p.count} 張${p.pages ? `・${p.pages} 頁` : ''}・${mb(p.bytes)}</span><span class="muted">${when(p.at)}</span>
+    <span class="grow mono ellipsis ${p.exists ? '' : 'faint'}" title=${p.folder}>${p.folder}${p.exists ? '' : '（已移走或刪除）'}</span>
+    ${p.exists && html`<a onClick=${() => api(base + '/reveal', { body: { at: p.at } }).catch(fail)}>打開資料夾</a>`}</div>`)}</div>`;
+}
+
+function Half({ p, src, ratio }) {
+  return p ? html`<img loading="lazy" src=${src(p.n)} title=${`第 ${p.n} 頁　${p.label}`} alt=${p.label} style=${{ aspectRatio: ratio }} />`
+    : html`<div class="nopage" style=${{ aspectRatio: ratio }}></div>`;
+}
+
+// The photobook's last step: every spread as the reader will see it, then the print files.
+function BookOut({ x, base, setSpec, running, zip, setZip, pack }) {
+  const [open, setOpen] = useState(null);   // the spread shown large
+  const sp = x.spec;
+  const b = x.book;
+  const src = (n) => `/api${base}/book/page/${n}?v=${b.rev}`;
+  const spreads = [[null, b.pages[0]]];
+  for (let i = 1; i < b.pages.length; i += 2) spreads.push([b.pages[i], b.pages[i + 1] || null]);
+  const ratio = `${sp.book_w} / ${sp.book_h}`;
+  const pages = (pair) => pair.filter(Boolean).map((p) => p.n).join('–');
+  return html`<${Step} ix="5" done=${x.packages.length > 0} title=${`排版與印刷檔　${b.count} 頁`}
+    hint=${`書名頁、創作自述、每個章節一頁，接著每頁一張作品，書末是${sp.captions === 'index' ? '作品索引和' : ''}關於作者。頁數補成 4 的倍數。輸出的是印刷廠要的 PDF：內頁每頁四邊都有出血，另附封面。原始檔只會被讀取，不會更動。`}>
+    <div class="row wrap top gap-l">
+      <div class="field" style="width:180px"><span>創作者姓名</span><input type="text" maxlength="40" value=${sp.author} onChange=${(e) => setSpec('author', e.target.value)} /></div>
+      <div class="field" style="width:200px"><span>封面照片</span><select value=${b.cover_id || ''} onChange=${(e) => setSpec('cover_id', e.target.value ? +e.target.value : null)}>
+        ${x.works.map((w) => html`<option value=${w.photo_id}>第 ${w.no} 張${w.title ? `：${w.title}` : ''}</option>`)}</select></div>
+      <div class="field" style="width:200px"><span>作品名稱與說明</span><select value=${sp.captions} onChange=${(e) => setSpec('captions', e.target.value)}>
+        ${CAPTIONS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></div>
+      <div class="field" style="width:110px"><span>頁面底色</span><select value=${sp.paper} onChange=${(e) => setSpec('paper', e.target.value)}>
+        <option value="light">白</option><option value="dark">黑</option></select></div>
+      <div class="field" style="width:110px"><span>留白（公釐）</span><input type="number" min="0" max="50" value=${sp.margin_mm} onChange=${(e) => setSpec('margin_mm', +e.target.value)} /></div>
+      <div class="field" style="width:110px"><span>出血（公釐）</span><input type="number" min="0" max="10" value=${sp.bleed_mm} onChange=${(e) => setSpec('bleed_mm', +e.target.value)} /></div>
+    </div>
+    ${!b.fonts && html`<div class="note bad">這台電腦找不到中文字型，書名、章節和索引的文字會是空白。</div>`}
+    <p class="small muted">下面是翻開書看到的樣子：第 1 頁在右邊，之後每兩頁是一個對頁。點一下可以放大。版面在上面的作品清單逐張調整，順序也是在那裡改。</p>
+    <div class="spreads">
+      <figure class="spread cover" onClick=${() => setOpen({ cover: true })}><div class="pair one"><img src=${`/api${base}/book/page/0?v=${b.rev}`} alt="封面" style=${{ aspectRatio: ratio }} /></div><figcaption>封面</figcaption></figure>
+      ${spreads.map((pair) => html`<figure class="spread" key=${pages(pair)} onClick=${() => setOpen({ pair })}>
+        <div class="pair"><${Half} p=${pair[0]} src=${src} ratio=${ratio} /><${Half} p=${pair[1]} src=${src} ratio=${ratio} /></div><figcaption>${pages(pair)}</figcaption></figure>`)}
+    </div>
+    <ul class="checks">${x.checks.map((c) => html`<li class=${c.level}><b>${MARK[c.level]}</b><span>${c.text}</span></li>`)}</ul>
+    <div class="row wrap"><button class="btn primary" disabled=${running || !x.works.length} onClick=${pack}><${Icon} name="out" size=${14} /> 製作印刷檔…</button>
+      <label class="check small"><input type="checkbox" checked=${zip} onChange=${(e) => setZip(e.target.checked)} /> 同時打包成一個 zip</label>
+      <span class="small muted">內頁以 300 dpi 排版、轉成 sRGB。封面只有正面：書背寬度要看紙張和頁數，請向印刷廠要封面版型（含書背與封底）再合成。</span></div>
+    <${Packages} x=${x} base=${base} />
+    ${open && html`<${Dialog} wide title=${open.cover ? '封面' : `第 ${pages(open.pair)} 頁`} sub=${open.cover ? '' : open.pair.filter(Boolean).map((p) => p.label).join('　｜　')} onClose=${() => setOpen(null)}
+      footer=${html`<span class="small muted grow">預覽是縮小的版本，裁掉了出血，和翻開書看到的範圍一樣。</span><button class="btn" onClick=${() => setOpen(null)}>關閉</button>`}>
+      <div class="pair big ${open.cover ? 'one' : ''}">${open.cover ? html`<img src=${src(0)} alt="封面" style=${{ aspectRatio: ratio }} />` : html`<${Half} p=${open.pair[0]} src=${src} ratio=${ratio} /><${Half} p=${open.pair[1]} src=${src} ratio=${ratio} />`}</div>
+    <//>`}
+  <//>`;
 }
 
 function Exhibition({ id, onEdit, onDeleted }) {
@@ -232,13 +314,15 @@ function Exhibition({ id, onEdit, onDeleted }) {
   const chapters = cur ? cur.chapters : [];
   const empty = x.works.filter((w) => !w.description || !w.title).length;
   const leaning = x.works.filter((w) => w.level && w.level.lean && !w.missing);
-  const frame = `${sp.frame_w}×${sp.frame_h} 公分`;
+  const isBook = sp.kind === 'book';
+  const frame = isBook ? `${sp.book_w}×${sp.book_h} 公分的書頁` : `${sp.frame_w}×${sp.frame_h} 公分`;
+  const needPx = isBook ? Math.ceil((200 * (Math.max(sp.book_w, sp.book_h) - 3)) / 2.54) : Math.ceil((sp.min_dpi * sp.frame_w) / 2.54);
 
   return html`<div>
     <div class="row" style="margin-bottom:12px">
       <button class="btn ghost sm" onClick=${() => go('exhibit')}><${Icon} name="left" size=${13} /> 所有展覽</button>
       <div class="grow"><h1>${x.name}</h1>
-        <div class="sub">${sp.count} 張作品　畫框 ${frame}　${ORIENT[sp.orientation]}${sp.author ? `　創作者：${sp.author}` : ''}</div></div>
+        <div class="sub">${isBook ? `攝影集　${sp.count} 張作品　開本 ${sp.book_w}×${sp.book_h} 公分` : `${sp.count} 張作品　畫框 ${frame}　${ORIENT[sp.orientation]}`}${sp.author ? `　創作者：${sp.author}` : ''}</div></div>
       <button class="btn sm" onClick=${() => onEdit({ id: x.id, name: x.name, spec: sp })}><${Icon} name="edit" size=${13} /> 設定</button>
       <button class="btn sm danger" onClick=${remove}><${Icon} name="trash" size=${13} /></button>
     </div>
@@ -254,7 +338,7 @@ function Exhibition({ id, onEdit, onDeleted }) {
               ${x.theme.probes && x.theme.probes.length ? `除了畫面相近的，也找了這些畫面：${x.theme.probes.join('、')}。` : ''}系列名稱是模型取的，可以在策展後再改。</span>`
           : html`<br /><span class="small">符合的照片有 ${x.theme.available} 張，策展人會看到其中最好的 ${x.pool.length} 張。</span>`}</div>`}
       ${x.ideas && x.ideas.ideas.length === 0 && html`<div class="note bad">相片庫裡只有 ${n0(x.ideas.eligible)} 張照片夠清楚、也夠印 ${frame}，不足以組成系列。
-        印這個尺寸，照片的長邊至少要 ${n0(Math.ceil((sp.min_dpi * sp.frame_w) / 2.54))} 像素；從網路下載或通訊軟體傳來的縮小檔通常不夠，請匯入相機或手機的原始檔。</div>`}
+        印這個尺寸，照片的長邊至少要 ${n0(needPx)} 像素；從網路下載或通訊軟體傳來的縮小檔通常不夠，請匯入相機或手機的原始檔。</div>`}
       ${x.ideas && x.ideas.ideas.length > 0 && html`<p class="small muted">相片庫裡有 ${n0(x.ideas.eligible)} 張照片夠清楚、也夠印 ${frame}。下面是從中找到的 ${x.ideas.ideas.length} 個方向：</p>
         <div class="ideas">${x.ideas.ideas.map((t) => html`<div class="idea ${x.theme && x.theme.key === t.key ? 'on' : ''}" key=${t.key}>
           <div class="strip8">${t.cover.map((pid) => html`<img loading="lazy" src=${thumb(pid)} alt="" />`)}</div>
@@ -272,7 +356,7 @@ function Exhibition({ id, onEdit, onDeleted }) {
     <//>
 
     <${Step} ix="2" kind="cloud" done=${!!cur} title="策展"
-      hint=${`外部模型看候選照片的縮圖總表，像策展人一樣選出 ${sp.count} 張、分成幾個章節、排好展出順序，每個章節另外留 ${sp.reserves} 張候補，並指出系列的弱點和缺口。`}
+      hint=${`外部模型看候選照片的縮圖總表，像策展人一樣選出 ${sp.count} 張、分成幾個章節、排好${isBook ? '翻頁順序（相鄰兩張會成為左右對頁）' : '展出順序'}，每個章節另外留 ${sp.reserves} 張候補，並指出系列的弱點和缺口。`}
       action=${html`<div class="row">
         <button class="btn ${cur ? '' : 'primary'}" disabled=${running || !x.pool.length || !cloud.has_key}
           onClick=${() => api(base + '/outgoing').then(setConfirm).catch(fail)}><${Icon} name="cloud" size=${14} /> ${cur ? '重新策展' : `請 ${cloud.label || '外部模型'} 策展`}</button>
@@ -299,7 +383,8 @@ function Exhibition({ id, onEdit, onDeleted }) {
     <//>
 
     ${x.works.length > 0 && html`<${Step} ix="3" done=${x.works.length === sp.count} title=${`作品　${x.works.length} / ${sp.count}`}
-      hint="依展出順序排列。可以調整順序、用候補替換、為每張作品命名並回答拍攝背景。作品檔在最後一步輸出時才會裁成畫框的比例。">
+      hint=${isBook ? '依翻頁順序排列，相鄰兩張會成為左右對頁。可以調整順序、用候補替換、為每張作品命名，也可以替每張選版面：置中留白、滿版或跨頁。'
+        : '依展出順序排列。可以調整順序、用候補替換、為每張作品命名並回答拍攝背景。作品檔在最後一步輸出時才會裁成畫框的比例。'}>
       <div class="note ${leaning.length ? '' : 'local'}"><b>水平檢查　</b>${leaning.length
         ? html`量到 ${leaning.length} 張作品的水平有點歪（第 ${leaning.map((w) => w.no).join('、')} 張）。
             <button class="btn sm primary" style="margin:0 8px" onClick=${() => level(null)}>全部轉正</button>轉正只是加一個旋轉的調整，原始檔不會被更動，之後可以在後製裡改回來。`
@@ -321,7 +406,7 @@ function Exhibition({ id, onEdit, onDeleted }) {
       </div>`)}
     <//>`}
 
-    <${Step} ix="4" kind="cloud" done=${empty === 0 && !!x.profile.bio} title="說明牌與個人簡介"
+    <${Step} ix="4" kind="cloud" done=${empty === 0 && !!x.profile.bio} title=${isBook ? '作品說明與個人簡介' : '說明牌與個人簡介'}
       hint="作品名稱、作品說明、個人簡介和創作自述都只用文字起草，照片不會再上傳。模型被要求不可以編造你沒說過的事，所以你回答得越多，寫出來的越像你。">
       <div class="subbox stack gap-s"><h3>文案方向（選填）</h3>
         <div class="field"><span>希望文字帶出什麼。例如兩個地方的對比、一段旅程的先後、某種反覆出現的東西</span>
@@ -345,7 +430,7 @@ function Exhibition({ id, onEdit, onDeleted }) {
           ${busy === 'copy-local' ? html`<span class="spin"></span>` : html`<${Icon} name="chip" size=${14} />`} 改用地端模型寫</button></div>
       <p class="small muted">${x.works.length} 張作品${x.reserves.length ? `和 ${x.reserves.length} 張候補` : ''}一次寫完，候補也先寫好，替換時不必再等。寫完請回到上面逐張讀過。</p>
 
-      <div class="subbox"><div class="row"><h3 class="grow">個人簡介與創作自述（展覽海報用）</h3>
+      <div class="subbox"><div class="row"><h3 class="grow">個人簡介與創作自述（${isBook ? '創作自述印在書名頁後，簡介在書末' : '展覽海報用'}）</h3>
         <button class="btn sm ${x.profile.questions ? '' : 'local'}" disabled=${!!busy || !local.ok} onClick=${interview}>
           ${busy === 'interview' ? html`<span class="spin"></span>` : html`<${Icon} name="chip" size=${13} />`} ${x.profile.questions ? '換一組問題' : '請地端模型訪問我'}</button></div>
         ${(x.profile.questions || []).map((q, k) => html`<div class="bgq" key=${q.q}><span>${q.q}</span>
@@ -363,7 +448,8 @@ function Exhibition({ id, onEdit, onDeleted }) {
         </div></div>
     <//>
 
-    <${Step} ix="5" done=${x.packages.length > 0} title="交件"
+    ${isBook && html`<${BookOut} x=${x} base=${base} setSpec=${setSpec} running=${running} zip=${zip} setZip=${setZip} pack=${pack} />`}
+    ${!isBook && html`<${Step} ix="5" done=${x.packages.length > 0} title="交件"
       hint=${`輸出主辦單位要的三樣東西：${sp.count} 張裁成畫框比例的作品檔、每張一頁的說明牌簡報（PowerPoint，校稿時可以直接改字），以及個人簡介；另外附一張放了全部作品的海報。原始檔只會被讀取，不會更動。`}>
       <div class="row wrap top gap-l">
         <div class="field" style="width:180px"><span>創作者姓名</span><input type="text" maxlength="40" value=${sp.author} onChange=${(e) => setSpec('author', e.target.value)} /></div>
@@ -383,11 +469,8 @@ function Exhibition({ id, onEdit, onDeleted }) {
       <div class="row wrap"><button class="btn primary" disabled=${running || !x.works.length} onClick=${pack}><${Icon} name="out" size=${14} /> 製作交件資料夾…</button>
         <label class="check small"><input type="checkbox" checked=${zip} onChange=${(e) => setZip(e.target.checked)} /> 同時打包成一個 zip</label>
         <span class="small muted">作品檔以原解析度輸出，轉成 sRGB，一張可能有十幾 MB。</span></div>
-      ${x.packages.length > 0 && html`<div>${[...x.packages].reverse().map((p) => html`<div class="row small pkgrow" key=${p.at}>
-        <span class="chip local">交件</span><span>${p.count} 張・${mb(p.bytes)}</span><span class="muted">${when(p.at)}</span>
-        <span class="grow mono ellipsis ${p.exists ? '' : 'faint'}" title=${p.folder}>${p.folder}${p.exists ? '' : '（已移走或刪除）'}</span>
-        ${p.exists && html`<a onClick=${() => api(base + '/reveal', { body: { at: p.at } }).catch(fail)}>打開資料夾</a>`}</div>`)}</div>`}
-    <//>
+      <${Packages} x=${x} base=${base} />
+    <//>`}
 
     ${confirm && html`<${Dialog} wide title=${`送出 ${confirm.photo_ids.length} 張候選的縮圖總表給 ${confirm.provider}`} sub=${`模型：${confirm.model || '（尚未選擇）'}`}
       onClose=${() => setConfirm(null)}

@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import contest, editing, geocode, imaging, local_vlm, mentor, retouch, submission, taxonomy
+from . import book, contest, editing, geocode, imaging, local_vlm, mentor, retouch, submission, taxonomy
 from .cloud import CloudError, Img, estimate_image_tokens, get_provider
 from .context import Ctx
 
@@ -44,6 +44,15 @@ DEFAULT_SPEC = {
     "poster_note": "",       # dates and place for the poster, once the organiser has set them
     "angle": "",             # what the photographer wants the words to bring out, e.g. the contrast between two places
     "poster_style": "light",
+    # a photobook instead of a wall: the same curation, laid out on pages
+    "kind": "exhibition",    # exhibition | book
+    "book_w": 28.0,          # trim size of a page in centimetres, width then height
+    "book_h": 21.0,
+    "bleed_mm": 3.0,
+    "margin_mm": 15.0,
+    "captions": "index",     # index: titles and captions gathered at the back | page: under each picture | none
+    "cover_id": None,        # the work on the front cover; the first work when unset
+    "paper": "light",        # light | dark pages
 }
 GOOD_DPI = 150
 SHEET = 16
@@ -89,6 +98,14 @@ def clean_spec(s: dict) -> dict:
         "poster_note": str(s.get("poster_note") or "").strip()[:80],
         "angle": " ".join(str(s.get("angle") or "").split())[:200],
         "poster_style": s.get("poster_style") if s.get("poster_style") in ("light", "dark") else "light",
+        "kind": "book" if s.get("kind") == "book" else "exhibition",
+        "book_w": num("book_w", 5, 60),
+        "book_h": num("book_h", 5, 60),
+        "bleed_mm": num("bleed_mm", 0, 10),
+        "margin_mm": num("margin_mm", 0, 50),
+        "captions": s.get("captions") if s.get("captions") in book.CAPTIONS else "index",
+        "cover_id": int(s["cover_id"]) if str(s.get("cover_id") or "").isdigit() else None,
+        "paper": s.get("paper") if s.get("paper") in ("light", "dark") else "light",
     }
 
 
@@ -130,12 +147,14 @@ def delete(ctx: Ctx, xid: int) -> None:
 # ---------------------------------------------------------------- printability
 
 
-def print_info(width: int | None, height: int | None, recipe: dict | None, spec: dict) -> dict:
+def print_info(width: int | None, height: int | None, recipe: dict | None, spec: dict, layout: str | None = None) -> dict:
     """What a photo becomes in the frame: how much is trimmed to fit its shape, and how many dots per inch are left.
 
     The frame may hang either way, so an upright photo goes in an upright frame. A saved crop counts:
-    those are the pixels that will be printed.
+    those are the pixels that will be printed. In a photobook it is the page instead, laid out as `layout`.
     """
+    if spec.get("kind") == "book":
+        return book.print_info(width, height, recipe, spec, layout)
     w, h = float(width or 0), float(height or 0)
     crop = (recipe or {}).get("crop") or {}
     if crop:
@@ -571,8 +590,10 @@ def _request(ctx: Ctx, x: dict, cands: list[dict]) -> list:
     mine = set(t.get("pinned") or []) & {p["id"] for p in cands}
     parts: list = [
         f"展覽名稱：{x['name']}\n攝影者選定的主軸：{t['title']}" + (f"（{t['pitch']}）" if t.get("pitch") and t["pitch"] != t["title"] else "")
-        + f"\n展出 {n} 張作品，每張印成 {spec['frame_w']:g}×{spec['frame_h']:g} 公分。\n\n"
-        f"下面是 {len(cands)} 張候選照片的縮圖總表，左上角有編號；總表下方是每張的說明、方向和列印解析度。\n\n"
+        + (f"\n這次不是掛在牆上的展覽，而是一本攝影集：收錄 {n} 張，開本 {spec['book_w']:g}×{spec['book_h']:g} 公分。下面說的「展出順序」就是翻頁順序。"
+           "照片大多一頁一張，相鄰兩張會成為左右對頁，請讓對頁的兩張互相呼應（顏色、形狀、方向或意義），而不是兩張一樣的畫面。\n\n"
+           if spec["kind"] == "book" else f"\n展出 {n} 張作品，每張印成 {spec['frame_w']:g}×{spec['frame_h']:g} 公分。\n\n")
+        + f"下面是 {len(cands)} 張候選照片的縮圖總表，左上角有編號；總表下方是每張的說明、方向和列印解析度。\n\n"
         "請你策展：\n"
         f"- works：選出剛好 {n} 張，依展出順序排列。chapter 是它屬於第幾個章節（從 1 開始）；why 用一句話說它在系列裡的作用\n"
         "- chapters：把作品分成 2～4 個章節，同一章節的作品在順序上要排在一起。title 是章節名稱（6 個字以內），idea 是這一章在說什麼\n"
@@ -813,7 +834,7 @@ def works(ctx: Ctx, x: dict) -> list[dict]:
         d["edited"] = bool(recipe)
         d["use_edit"] = bool(d["use_edit"]) and d["edited"]
         d["recipe"] = recipe if d["use_edit"] else {}
-        d["print"] = print_info(d["width"], d["height"], d["recipe"], x["spec"])
+        d["print"] = print_info(d["width"], d["height"], d["recipe"], x["spec"], d.get("layout"))
         d["missing"] = not Path(d["path"]).exists()
         d["facts"] = submission.facts(ctx, d)
         d["gear"] = " ".join(v for v in (d["camera"], d["lens"]) if v) or ""
@@ -847,6 +868,9 @@ def update_work(ctx: Ctx, xid: int, pid: int, patch: dict) -> None:
         if k in patch:
             cols.append(f"{k}=?")
             vals.append(str(patch[k] or "").strip()[:limit])
+    if "layout" in patch:
+        cols.append("layout=?")
+        vals.append(patch["layout"] if patch["layout"] in book.LAYOUTS else None)
     if "use_edit" in patch:
         cols.append("use_edit=?")
         vals.append(1 if patch["use_edit"] else 0)
@@ -1166,6 +1190,8 @@ def preflight(ctx: Ctx, x: dict, ws: list[dict] | None = None) -> list[dict]:
     """What would hold up the hand-in, checked before anything is packaged."""
     spec = x["spec"]
     ws = [w for w in (ws if ws is not None else works(ctx, x)) if w["role"] == "work"]
+    if spec["kind"] == "book":
+        return book.preflight(ctx, x, ws)
     out: list[dict] = []
 
     def add(level, text):
@@ -1258,6 +1284,8 @@ def build(ctx: Ctx, xid: int, dest: str, make_zip: bool = False, progress=lambda
 
     x = get(ctx, xid)
     spec = x["spec"]
+    if spec["kind"] == "book":
+        return book.build(ctx, xid, dest, make_zip, progress)
     ws = [w for w in works(ctx, x) if w["role"] == "work" and not w["missing"]]
     if not ws:
         raise ValueError("沒有可以輸出的作品。")
@@ -1326,7 +1354,7 @@ def listing(ctx: Ctx) -> list[dict]:
         x = get(ctx, r["id"])
         n = ctx.db.val("SELECT COUNT(*) FROM exhibition_works WHERE exhibition_id=? AND role='work'", (x["id"],))
         cover = ctx.db.val("SELECT photo_id FROM exhibition_works WHERE exhibition_id=? AND role='work' ORDER BY chapter, position LIMIT 1", (x["id"],))
-        out.append({"id": x["id"], "name": x["name"], "count": x["spec"]["count"], "works": n, "cover_id": cover,
+        out.append({"id": x["id"], "name": x["name"], "kind": x["spec"]["kind"], "count": x["spec"]["count"], "works": n, "cover_id": cover,
                     "series": (x["curation"] or {}).get("title") or (x["theme"] or {}).get("title")})  # fmt: skip
     return out
 
@@ -1337,7 +1365,7 @@ def state(ctx: Ctx, xid: int) -> dict:
     ws = works(ctx, x)
     cands = pool(ctx, x)
     slim = [{k: w[k] for k in ("photo_id", "role", "chapter", "no", "title", "description", "questions", "why", "use_edit", "edited",
-                               "filename", "print", "missing", "facts", "gear", "level", "region")} for w in ws]  # fmt: skip
+                               "filename", "print", "missing", "facts", "gear", "level", "region", "layout")} for w in ws]  # fmt: skip
     theme = None
     if x["theme"]:
         theme = {k: x["theme"].get(k) for k in ("key", "kind", "title", "pitch", "thread", "excluded", "pinned", "probes", "named_by")}
@@ -1359,4 +1387,5 @@ def state(ctx: Ctx, xid: int) -> dict:
         "profile": x["profile"] or {},
         "regions": regions(ws),
         "packages": [{**p, "exists": Path(p["folder"]).is_dir()} for p in (x["packages"] or [])],
+        "book": book.summary(ctx, x) if x["spec"]["kind"] == "book" else None,
     }  # fmt: skip

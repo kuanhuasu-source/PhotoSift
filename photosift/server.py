@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (bench, cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, places, retouch,
+from . import (bench, book, cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, places, retouch,
                retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, tone, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
@@ -206,6 +206,7 @@ class ModeIn(BaseModel):
 
 
 class WorkIn(BaseModel):
+    layout: str | None = None
     title: str | None = None
     description: str | None = None
     use_edit: bool | None = None
@@ -1202,15 +1203,26 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
         _show(xid)
         return Response(exhibition.poster_preview(ctx, xid), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/exhibitions/{xid}/book/page/{n}")
+    def exhibition_book_page(xid: int, n: int):
+        """One page of the photobook at screen size; 0 is the front cover."""
+        _show(xid)
+        try:
+            data = book.preview(ctx, xid, n)
+        except KeyError:
+            raise HTTPException(404, "沒有這一頁")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
     @app.post("/api/exhibitions/{xid}/package")
     def exhibition_package(xid: int, body: HandInIn):
         _show(xid)
 
         def run(job):
-            job.stage = "製作展覽交件"
+            job.stage = "製作印刷檔" if is_book else "製作展覽交件"
             return exhibition.build(ctx, xid, body.dest, body.zip, job.progress)
 
-        return jobs.submit("exhibit_package", "展覽交件", run).to_dict()
+        is_book = exhibition.get(ctx, xid)["spec"]["kind"] == "book"
+        return jobs.submit("exhibit_package", "攝影集印刷檔" if is_book else "展覽交件", run).to_dict()
 
     @app.post("/api/exhibitions/{xid}/reveal")
     def exhibition_reveal(xid: int, body: RevealIn):
