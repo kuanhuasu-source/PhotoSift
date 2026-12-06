@@ -95,9 +95,25 @@ def test_unusable_answers_rule_a_model_out():
             {"model": "b", "variant": "plain", "judge": {"rank": 0.6, "gap": 1.0, "sec": 9.0, "failed": 0, "n": 8}},
             {"model": "c", "variant": "plain", "judge": {"rank": 0.62, "gap": 1.0, "sec": 4.0, "failed": 0, "n": 8}}]
     got = bench.best(rows, ["judge"])["judge"]
-    assert got["model"] == "c" and got["tied"]  # a fails too often; b and c are within a hair, and c is faster
+    assert got["model"] == "c" and got["tied"] and not got["for_speed"]  # a fails too often; c is on top, and b is no faster
     rows.append({"model": "c", "variant": "notes", "judge": {"rank": 0.64, "gap": 1.0, "sec": 4.3, "failed": 0, "n": 8}})
     assert bench.best(rows, ["judge"])["judge"]["variant"] == "notes"  # between one model's settings, the better one, though a little slower
+
+
+def test_a_tied_model_must_be_clearly_faster_to_win():
+    def rows(fast_sec):
+        return [{"model": "top", "variant": "plain", "judge": {"rank": 0.64, "gap": 1.0, "sec": 4.0, "failed": 0, "n": 8}},
+                {"model": "quick", "variant": "plain", "judge": {"rank": 0.62, "gap": 1.0, "sec": fast_sec, "failed": 0, "n": 8}}]  # fmt: skip
+
+    assert bench.best(rows(3.5), ["judge"])["judge"]["model"] == "top"  # 12% faster: not worth it
+    got = bench.best(rows(3.0), ["judge"])["judge"]  # 25% faster: it is
+    assert got["model"] == "quick" and got["for_speed"] and got["speedup"] == 1.33
+    assert bench.best(rows(6.0), ["judge"])["judge"]["model"] == "top"
+    # with measured scores, only models the top one can't be told apart from are considered
+    arms = lambda vs: {"judge": {"arms": [{"model": "top", "variant": "plain", "score": 80, "vs_top": "top"},  # noqa: E731
+                                          {"model": "quick", "variant": "plain", "score": 74, "vs_top": vs}]}}  # fmt: skip
+    assert bench.best(rows(1.0), ["judge"], arms("tie"))["judge"]["model"] == "quick"
+    assert bench.best(rows(1.0), ["judge"], arms("worse"))["judge"]["model"] == "top"
 
 
 def test_bench_over_http(analysed, two):

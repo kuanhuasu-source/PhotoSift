@@ -456,8 +456,14 @@ def _quality(role: str, r: dict) -> float | None:
     return x["gain"]
 
 
+FASTER = 0.75  # a model with a tied score replaces the top one only when it takes at most this share of its time
+
+
 def best(rows: list[dict], roles: list[str], scores: dict | None = None) -> dict:
-    """For each job, the model and notebook setting that does it best; among those about as good, the fastest.
+    """For each job, the model and notebook setting that does it best.
+
+    Models that can't be told apart from the top one only replace it when they are clearly faster, at least 25%:
+    a few percent of speed is not worth a score that is probably, though not surely, a little lower.
 
     With `scores` from metrics(), "about as good" means not told apart from the top one; without, within a margin.
     A model whose answers are unusable more than one time in four is never picked.
@@ -476,9 +482,17 @@ def best(rows: list[dict], roles: list[str], scores: dict | None = None) -> dict
             top = max(q for q, _ in scored)
             margin = {"annotate": 0.15, "judge": 0.05, "retouch": 0.15}[role]
             near = [(q, r) for q, r in scored if q >= top - margin]
-        fastest = min(near, key=lambda x: x[1][role]["sec"] or 1e9)[1]["model"]  # speed decides between models...
-        q, pick = max((x for x in near if x[1]["model"] == fastest), key=lambda x: x[0])  # ...and quality between one model's settings
-        out[role] = {"model": pick["model"], "variant": pick["variant"], "quality": round(q, 3), "tied": len({r["model"] for _, r in near}) > 1}
+        own: dict[str, tuple] = {}  # each model at its best setting
+        for q, r in near:
+            if r["model"] not in own or q > own[r["model"]][0]:
+                own[r["model"]] = (q, r)
+        sec = lambda x: x[1][role]["sec"]  # noqa: E731
+        lead = max(own.values(), key=lambda x: x[0])
+        quicker = [x for x in own.values() if sec(lead) and sec(x) and sec(x) <= FASTER * sec(lead)]
+        q, pick = min(quicker, key=sec) if quicker else lead  # the top score stands unless a tied model is clearly faster
+        out[role] = {"model": pick["model"], "variant": pick["variant"], "quality": round(q, 3), "tied": len(own) > 1,
+                     "for_speed": pick["model"] != lead[1]["model"],
+                     "speedup": round(sec(lead) / sec((q, pick)), 2) if pick["model"] != lead[1]["model"] else None}  # fmt: skip
     return out
 
 
@@ -524,7 +538,9 @@ def advice(ctx: Ctx, lead: dict, rows: list[dict], picks: dict, ram: float | Non
         "標註是寫照片描述和標籤（照片很多，速度也重要）；評審是替照片打分數，和評審團越一致越好；後製是提出修圖調整，以比原圖加分為好。\n\n"
         + _table_text(rows)
         + ("\n\n換算成 0～100 分，區間是重抽照片得到的 95% 範圍：\n" + _scores_text(scores) if scores else "")
-        + "\n\n程式依分數初步選出：" + "；".join(f"{ROLE_ZH[k]}用 {v['model']}（{dict(VARIANTS)[v['variant']]}）" for k, v in picks.items())
+        + "\n\n程式依分數初步選出：" + "；".join(f"{ROLE_ZH[k]}用 {v['model']}（{dict(VARIANTS)[v['variant']]}）"
+                                          + (f"，分數和最高的分不出差別但快 {v['speedup']:g} 倍" if v.get("for_speed") else "") for k, v in picks.items())
+        + "\n（規則：分數最高的優先；分數分不出差別的模型，要快 25% 以上才換。）"
         + (f"\n這台電腦的記憶體約 {ram:.0f} GB。標註和評審若用不同模型，兩者可能要同時載入。" if ram else "")
         + "\n\n請寫一份建議：\n- summary：一兩句話的結論\n- annotator：建議的標註模型名稱（照抄上面的名稱）\n- judge：建議的評審模型名稱（照抄）\n"
         "- notebook：研習筆記對這些模型有沒有幫助，建議帶或不帶，一句話\n- reasons：2～4 個理由，引用表上的數字\n"
