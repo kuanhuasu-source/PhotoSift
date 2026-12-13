@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import time
 import zipfile
 from datetime import datetime, timedelta
@@ -24,6 +25,8 @@ CAST = {"A": range(0, 16), "B": [2, 5, 9, 14, 20], "C": [21, 23], "D": [10]}
 SMALL = [3]          # a face too small to tell who it is
 CLOSED = 7           # someone blinked
 GROUP = 4            # everyone together
+SHAKEN = 12          # the model sees the close-up is blurred
+SOFT_FACE = {6: "soft", 8: "sharp"}  # faces measured blurred; what the model said about each
 
 
 class FakeEngine:
@@ -64,7 +67,6 @@ def evening(ctx, tmp_path, fakes, monkeypatch):
     ctx.db.run("UPDATE photos SET category='people'")  # the stand-in embedder takes some noise for documents
     ids = {r["filename"]: r["id"] for r in ctx.db.all("SELECT id, filename FROM photos")}
     order = [ids[f"P{i:02d}.jpg"] for i in range(24)]
-    order[0] = ctx.db.val("SELECT id FROM photos WHERE filename IN ('P00.jpg','PB.jpg') AND is_best=1")  # the burst's best frame
 
     eng = FakeEngine()
     rng = np.random.default_rng(7)
@@ -74,16 +76,21 @@ def evening(ctx, tmp_path, fakes, monkeypatch):
         fs = []
         for k, where in CAST.items():
             if i in where:
-                fs.append({"box": (0.1 + 0.2 * len(fs), 0.2, 0.1, 0.15), "score": 0.95, "px": 90, "sharp": 120.0,
+                fs.append({"box": (0.1 + 0.2 * len(fs), 0.2, 0.1, 0.15), "score": 0.95, "px": 90, "sharp": 20.0 if i in SOFT_FACE else 120.0,
                            "emb": _unit(base[k] + rng.normal(scale=0.03, size=128))})  # fmt: skip
         if i in SMALL:
             fs.append({"box": (0.8, 0.8, 0.03, 0.04), "score": 0.85, "px": 28, "sharp": 40.0, "emb": None})
         eng.by_key[FakeEngine.key(np.asarray(im.convert("RGB")))] = fs
+        if i == 0:  # the second frame of the burst shows the same faces
+            burst, _ = imaging.load_image(ctx.preview(ids["PB.jpg"], faces.PREVIEW))
+            eng.by_key[FakeEngine.key(np.asarray(burst.convert("RGB")))] = [{**f, "emb": _unit(f["emb"] + rng.normal(scale=0.03, size=128))} for f in fs]
     monkeypatch.setitem(faces._engines, str(faces.model_dir(ctx)), eng)
     monkeypatch.setattr(faces, "ensure_models", lambda *a, **k: None)
 
     # the on-device model's reading of each photo, known by the bytes it is shown
     by_bytes = {hashlib.sha1(ctx.look_bytes(ph, ctx.settings.local.image_px)).hexdigest(): i for i, ph in enumerate(order)}
+    for name, i in (("PB.jpg", "burst"), ("PX.jpg", "shaken")):  # the burst's other frame: someone blinked; and a blurred one
+        by_bytes[hashlib.sha1(ctx.look_bytes(ids[name], ctx.settings.local.image_px)).hexdigest()] = i
     seen = {"looks": 0, "texts": []}
     plain = vlm.chat_json  # retouching and the rest: the ordinary stand-in
 
@@ -91,9 +98,17 @@ def evening(ctx, tmp_path, fakes, monkeypatch):
         props = (schema or {}).get("properties", {})
         if "kind" in props:
             seen["looks"] += 1
+            assert len(images) == 2  # the photo and a close-up for judging focus and eyes
             i = by_bytes[hashlib.sha1(images[0]).hexdigest()]
+            if i == "burst":
+                return {"people": 2, "focus": "sharp", "kind": "people", "eyes_closed": True, "faces": 3, "moment": 4, "share": 2,
+                        "flaws": ["閉眼"], "caption": "連拍的另一張"}  # fmt: skip
+            if i == "shaken":
+                return {"people": 2, "focus": "blurry", "kind": "people", "eyes_closed": False, "faces": 4, "moment": 5, "share": 5,
+                        "flaws": [], "caption": "大家在笑"}  # fmt: skip
+            focus = "blurry" if i == SHAKEN else SOFT_FACE.get(i, "sharp")
             share, faces_, moment = (3, 3, 2) if i in CAST["C"] else ((5, 5, 4) if i % 2 == 0 else (3, 4, 3))
-            return {"people": 8 if i == GROUP else 2, "kind": "group" if i == GROUP else "people", "eyes_closed": i == CLOSED,
+            return {"people": 8 if i == GROUP else 2, "focus": focus, "kind": "group" if i == GROUP else "people", "eyes_closed": i == CLOSED,
                     "faces": faces_, "moment": moment, "share": share, "flaws": ["閉眼"] if i == CLOSED else ["不存在的缺點"],
                     "caption": f"第 {i} 張：大家在聊天"}  # fmt: skip
         if "titles" in props:
@@ -165,19 +180,25 @@ def test_only_the_time_a_photo_was_taken_is_kept(tmp_path):
 # -------------------------------------------------------------------- the flow
 
 
-def test_candidates_are_one_frame_per_burst_and_nothing_blurred(evening):
+def test_every_photo_of_the_evening_is_a_candidate(evening):
     ctx, gid, order, ids, *_ = evening
     have = {r["photo_id"] for r in party._rows(ctx, gid)}
-    assert ids["PX.jpg"] not in have and len({ids["P00.jpg"], ids["PB.jpg"]} & have) == 1 and len(have) == 24
+    assert have == set(order) | {ids["PB.jpg"], ids["PX.jpg"]}  # burst frames and the blurred one too: the reading decides
     segs = party.get(ctx, gid)["segments"]
-    assert [s["n"] for s in segs] == [8, 8, 8] and segs[1]["title"].startswith("第 2 段　19:30")
+    assert [s["n"] for s in segs] == [10, 8, 8] and segs[1]["title"].startswith("第 2 段　19:30")
+    st = {p["photo_id"]: p for p in party.state(ctx, gid)["photos"]}
+    assert st[ids["PX.jpg"]]["blur"] == "blurry"  # measured, before any model has looked
+    assert party.state(ctx, gid)["left_out"] == {"total": 26, "rejected": 0, "documents": 0, "unreadable": 0}
+    ctx.db.run("UPDATE photos SET flag='reject' WHERE id=?", (order[3],))
+    party.refresh(ctx, gid)
+    assert order[3] not in {r["photo_id"] for r in party._rows(ctx, gid)} and party.state(ctx, gid)["left_out"]["rejected"] == 1
 
 
 def test_preparing_finds_people_reads_photos_and_chooses(evening):
     ctx, gid, order, ids, eng, seen, prov = evening
     out = party.prepare(ctx, gid, Job(1, "p", "t"))
-    assert out["faces"]["scanned"] == 24 and out["people"]["new_people"] == 3  # A, B, C; D was seen once
-    assert seen["looks"] == 24 and out["parts"]["named"] == 3
+    assert out["faces"]["scanned"] == 26 and out["people"]["new_people"] == 3  # A, B, C; D was seen once
+    assert seen["looks"] == 26 and out["parts"]["named"] == 3
     assert [s["title"] for s in party.get(ctx, gid)["segments"]] == ["到場", "開動", "切蛋糕"]
     assert prov.calls == []  # nothing about the evening, not even text, left the computer
     unknown = faces.unknown_faces(ctx, order)
@@ -185,6 +206,7 @@ def test_preparing_finds_people_reads_photos_and_chooses(evening):
 
     chosen = party.chosen_ids(ctx, gid)
     assert len(chosen) == 10 and order[CLOSED] not in chosen and order[GROUP] in chosen
+    assert ids["PB.jpg"] not in chosen and ids["PX.jpg"] not in chosen  # the blink in the burst, and the blurred one
     st = party.state(ctx, gid)
     per_part = [sum(1 for p in st["photos"] if p["shared"] and p["part"] == k) for k in range(3)]
     assert min(per_part) >= 2  # every part of the evening is in it
@@ -195,7 +217,7 @@ def test_preparing_finds_people_reads_photos_and_chooses(evening):
 
     again = eng.calls
     party.prepare(ctx, gid, Job(2, "p", "t"))  # nothing new: no face is looked for twice, no photo read twice
-    assert eng.calls == again and seen["looks"] == 24
+    assert eng.calls == again and seen["looks"] == 26
 
 
 def test_names_and_the_users_choices_are_kept(evening):
@@ -322,12 +344,12 @@ def test_a_gathering_over_http(evening, tmp_path):
         assert client.post("/api/parties", json={"name": "x", "events": [999]}).status_code == 400
         assert client.get("/api/parties/999").status_code == 404
         lst = client.get("/api/parties").json()
-        assert lst[0]["name"] == "阿明的生日" and lst[0]["photos"] == 24
+        assert lst[0]["name"] == "阿明的生日" and lst[0]["photos"] == 26
         client.post(f"/api/parties/{gid}/prepare", json={})
         j = wait(client)
         assert j["status"] == "done" and j["result"]["choose"]["chosen"] == 10
         s = client.get(f"/api/parties/{gid}").json()
-        assert s["shared"] == 10 and len(s["people"]) == 3 and s["faces"]["scanned"] == 24 and s["looked"] == 24
+        assert s["shared"] == 10 and len(s["people"]) == 3 and s["faces"]["scanned"] == 26 and s["looked"] == 26
         person = s["people"][0]
         assert client.get(f"/api/faces/{person['cover_face']}.jpg").headers["content-type"] == "image/jpeg"
         assert client.get(f"/api/people/{person['id']}", params={"party_id": gid}).json()["photos"]
@@ -369,3 +391,38 @@ def test_a_gathering_over_http(evening, tmp_path):
         assert s["packages"][-1]["exists"]
         assert client.post(f"/api/parties/{gid}/reveal", json={"at": 1.0}).status_code == 404
         assert client.delete(f"/api/parties/{gid}").json()["ok"] and client.get("/api/parties").json() == []
+
+
+def test_blurred_and_unread_photos_are_not_chosen(evening):
+    ctx, gid, order, *_ = evening
+    party.prepare(ctx, gid, Job(1, "p", "t"))
+    st = {p["photo_id"]: p for p in party.state(ctx, gid)["photos"]}
+    assert st[order[SHAKEN]]["blur"] == "blurry"      # the model saw it in the close-up
+    assert st[order[6]]["blur"] == "blurry"           # measured soft, and the model did not call it sharp
+    assert st[order[8]]["blur"] == "soft" and st[order[8]]["measured_soft"]  # the model saw it sharp: only marked down
+    assert st[order[0]]["blur"] == "sharp" and st[order[0]]["read"]
+    chosen = set(party.chosen_ids(ctx, gid))
+    assert not {order[SHAKEN], order[6], order[CLOSED]} & chosen and len(chosen) == 10
+
+    again = party.choose(ctx, gid)  # nothing changed: the same photos, and it says so
+    assert again["added"] == again["removed"] == 0 and again["held_back"] >= 3
+
+    party.decide(ctx, gid, order[SHAKEN], "keep")  # the user's word still wins
+    assert order[SHAKEN] in party.chosen_ids(ctx, gid)
+
+    # a reading from before close-ups were used does not choose on its own; it is read again
+    ph = order[2]
+    old = party._rows(ctx, gid)[2]["look"]
+    ctx.db.run("UPDATE party_photos SET look=? WHERE party_id=? AND photo_id=?", (json.dumps({**old, "v": 1}), gid, ph))
+    out = party.choose(ctx, gid)
+    assert out["unread"] == 1 and ph not in party.chosen_ids(ctx, gid)
+    assert party.look(ctx, gid)["looked"] == 1
+    assert party.choose(ctx, gid)["unread"] == 0
+
+
+def test_the_close_up_is_the_largest_face(evening):
+    ctx, gid, order, *_ = evening
+    data = party.close_up(ctx, order[0], (0.4, 0.4, 0.1, 0.15))
+    im = Image.open(io.BytesIO(data))
+    assert im.width == im.height and im.width <= 768
+    assert Image.open(io.BytesIO(party.close_up(ctx, order[0], None))).width <= 768

@@ -55,7 +55,11 @@ function jobSummary(j) {
     const parts = [];
     if (r.faces) parts.push(`找了 ${r.faces.scanned} 張的人臉，分出 ${r.people.new_people} 位新的人` + (r.people.joined ? `、${r.people.joined} 張臉認出是已經取名的人` : ''));
     if (r.look) parts.push(`地端模型看了 ${r.look.looked} 張` + (r.look.failed ? `（${r.look.failed} 張失敗）` : ''));
-    parts.push(`選了 ${r.choose.chosen} 張` + (r.choose.for_people ? `，其中 ${r.choose.for_people} 張是為了讓每個人都有照片` : ''));
+    const c = r.choose;
+    parts.push(`選了 ${c.chosen} 張` + (c.for_people ? `，其中 ${c.for_people} 張是為了讓每個人都有照片` : '')
+      + (c.added || c.removed ? `（和之前比，加入 ${c.added} 張、拿掉 ${c.removed} 張）` : '（和之前選的一樣）')
+      + (c.held_back ? `；${c.held_back} 張因為模糊或閉眼沒有選` : '') + (c.short ? `；夠好的照片不夠，少了 ${c.short} 張` : '')
+      + (c.unread ? `；${c.unread} 張還沒評過，沒有選` : ''));
     return '整理好了：' + parts.join('；') + '。' + (r.look_error ? `地端模型沒有回應（${r.look_error}），先用照片品質選。` : '') + '照片沒有離開這台電腦。';
   }
   if (j.kind === 'party_package') return `分享資料夾完成：${r.count} 張照片、封面拼圖和文案，共 ${(r.bytes / 1e6).toFixed(1)} MB${r.zip ? '，另外壓好了 zip' : ''}。原始檔沒有變動。`;

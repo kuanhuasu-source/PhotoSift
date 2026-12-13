@@ -115,17 +115,21 @@ function People({ x, base, reload }) {
     ${open && html`<${Person} pe=${open} base=${base} onClose=${() => setOpen(null)} onChanged=${reload} />`}`;
 }
 
-function Tile({ p, onToggle, onOpen }) {
+function Tile({ p, mixed, onToggle, onOpen }) {
   const lk = p.look || {};
   const state = p.mine === 'keep' ? 'keep' : p.mine === 'drop' ? 'drop' : p.shared ? 'on' : '';
-  const tip = [p.time, lk.caption, p.why && `選它：${p.why}`, lk.flaws && lk.flaws.length && `問題：${lk.flaws.join('、')}`,
+  const blurWhy = p.blur === 'blurry' ? (lk.focus === 'blurry' ? '地端模型看放大的局部判斷是糊的' : '臉的細節明顯比這場其他照片少，量起來是糊的')
+    : p.blur === 'soft' ? '略軟：手機上看不太出來，但分數會打折' : '';
+  const tip = [p.time, lk.caption, blurWhy, mixed && !p.read && '還沒用聚會的標準評過，程式不會自動選它', p.why && `選它：${p.why}`, lk.flaws && lk.flaws.length && `問題：${lk.flaws.join('、')}`,
     p.people.length && `有：${p.people.map((q) => q.name || '未命名').join('、')}`].filter(Boolean).join('\n');
   return html`<div class="ptile ${state}" title=${tip}>
     <img loading="lazy" src=${thumb(p.photo_id)} alt="" onClick=${onToggle} />
     <span class="score">${Math.round(p.score)}</span>
     ${p.mine && html`<span class="mine">${p.mine === 'keep' ? '你留的' : '你拿掉的'}</span>`}
-    ${lk.eyes_closed && html`<span class="chip bad">閉眼</span>`}
-    ${lk.kind === 'group' && html`<span class="chip local">合照</span>`}
+    <span class="tags">${mixed && !p.read && html`<span class="chip">未評</span>`}
+      ${p.blur === 'blurry' && html`<span class="chip bad">模糊</span>`}${p.blur === 'soft' && html`<span class="chip">略軟</span>`}
+      ${lk.eyes_closed && html`<span class="chip bad">閉眼</span>`}
+      ${lk.kind === 'group' && html`<span class="chip local">合照</span>`}</span>
     <a class="zoom" onClick=${onOpen} title="看大圖"><${Icon} name="search" size=${13} /></a>
   </div>`;
 }
@@ -203,10 +207,15 @@ function Party({ id, onDeleted }) {
     if (!window.confirm(`刪除「${x.name}」？照片、人臉的名字和已經輸出的資料夾都不受影響。`)) return;
     try { await api(base, { method: 'DELETE' }); onDeleted(); } catch (e) { fail(e); }
   };
+  const lo = x.left_out || {};
+  const outs = [lo.rejected && `你剔除的 ${lo.rejected} 張`, lo.documents && `文件 ${lo.documents} 張`, lo.unreadable && `讀不到的 ${lo.unreadable} 張`].filter(Boolean);
+  const leftOut = `（活動裡共 ${lo.total ?? x.photos.length} 張${outs.length ? `，不算${outs.join('、')}` : '，全部都在'}。連拍和模糊的照片也留著，由評估決定）`;
+  const unread = x.looked ? x.photos.filter((p) => !p.read && p.mine !== 'keep').length : 0;
+  const held = x.photos.filter((p) => (p.blur === 'blurry' || (p.look && p.look.eyes_closed)) && p.mine !== 'keep').length;
   const short = x.people.filter((pe) => !pe.hidden && pe.photos >= 2 && pe.shared_good < Math.min(sp.per_person, pe.good));
   return html`
     <div class="page-head"><div class="grow"><a class="small" onClick=${() => go('party')}>← 所有聚會</a>
-      <h1>${x.name}</h1><span class="sub">${x.events.map((e) => `${e.title}（${day(e.start_ts)}）`).join('、')}・${x.photos.length} 張候選（同一組連拍只留最好的一張，模糊和曝光失敗的已排除）</span></div>
+      <h1>${x.name}</h1><span class="sub">${x.events.map((e) => `${e.title}（${day(e.start_ts)}）`).join('、')}・${x.photos.length} 張候選${leftOut}</span></div>
       <a class="small faint" onClick=${remove}>刪除</a></div>
 
     <${Step} ix="1" kind="local" done=${prepared && x.shared > 0} title="整理" hint=${html`在這台電腦上找出照片裡的人並分組、地端模型逐張看「照片裡的人會不會想收到這張」、依拍攝時間把聚會切成幾段並命名，然後先選一次。
@@ -223,16 +232,19 @@ function Party({ id, onDeleted }) {
       <${People} x=${x} base=${base} reload=${load} />
     <//>
 
-    <${Step} ix="3" done=${x.shared >= sp.count} title=${`選照片：${x.shared} / ${sp.count} 張`} hint="點照片切換要不要分享；你點過的會一直照你的意思，重新選也不會改。滑鼠停在照片上看地端模型的說法和選它的理由。"
+    <${Step} ix="3" done=${x.shared >= sp.count} title=${`選照片：${x.shared} / ${sp.count} 張`} hint="程式只從評過、清楚、沒有人閉眼的照片裡選。點照片切換要不要分享；你點過的會一直照你的意思，重新選也不會改。滑鼠停在照片上看地端模型的說法和選它的理由。"
       action=${html`<div class="row"><div class="field" style="width:90px"><span>張數</span><input type="number" min="1" value=${sp.count} onChange=${(e) => call('', { spec: { count: +e.target.value } }, 'PUT')} /></div>
-        <button class="btn" onClick=${() => call('/choose').then((r) => r && toast(`選了 ${r.chosen} 張` + (r.for_people ? `，其中 ${r.for_people} 張是為了讓每個人都有照片。` : '。')))}>重新選</button></div>`}>
-      ${short.length > 0 && html`<p class="small bad">${short.map((pe) => pe.name || '未命名').join('、')} 的好照片還不夠，按「重新選」會補上，或自己在下面點選。</p>`}
+        <button class="btn local" onClick=${() => startJob(base + '/prepare', { faces: !noFaces, look: true })}
+          title="先評估還沒評過的照片（已經評過的不重做），再重新選">評估後重新選</button></div>`}>
+      ${unread > 0 && html`<p class="small">${unread} 張還沒用聚會的標準評過${x.looked ? '' : '（評過的會先看放大的局部判斷清不清楚、有沒有閉眼）'}，程式不會自動選它們。按「評估後重新選」${local.ok ? '' : '（地端模型目前沒有連上）'}。</p>`}
+      ${held > 0 && html`<p class="small muted">${held} 張因為模糊或有人閉眼，程式不會選（照片上標著「模糊」「閉眼」）；你點選留下的不受影響。</p>`}
+      ${short.length > 0 && html`<p class="small bad">${short.map((pe) => pe.name || '未命名').join('、')} 的好照片還不夠，按「評估後重新選」會補上，或自己在下面點選。</p>`}
       ${x.segments.map((s, k) => {
         const ps = x.photos.filter((p) => p.part === k);
         return html`<div class="part" key=${k}>
           <div class="row"><input type="text" class="title" value=${s.title} onChange=${(e) => rename(k, e.target.value)} />
             <span class="small muted">${s.n} 張，分享 ${ps.filter((p) => p.shared).length} 張${s.by === 'model' ? '・標題是地端模型取的' : ''}</span></div>
-          <div class="ptiles">${ps.map((p) => html`<${Tile} key=${p.photo_id} p=${p} onToggle=${() => toggle(p)} onOpen=${() => open(p.photo_id)} />`)}</div></div>`;
+          <div class="ptiles">${ps.map((p) => html`<${Tile} key=${p.photo_id} p=${p} mixed=${x.looked > 0} onToggle=${() => toggle(p)} onOpen=${() => open(p.photo_id)} />`)}</div></div>`;
       })}
     <//>
 

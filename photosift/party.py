@@ -50,7 +50,9 @@ FLAWS = ["閉眼", "表情尷尬", "正在吃東西", "背對鏡頭", "人被切
 KINDS = {"group": "合照", "people": "人物", "candid": "抓拍", "food": "食物", "venue": "場地", "detail": "細節", "other": "其他"}
 GAP_MIN = 15 * 60     # a quiet spell this long may end a part of the evening
 MAX_PARTS = 8
-SAME = 0.93           # two photos this alike: only the better one is shared
+SAME = 0.93           # two photos this alike and taken within SAME_S of each other: only the better one is shared
+SAME_S = 120
+IDENTICAL = 0.975     # this alike at any time: the same picture
 GENTLE = ("這是要分享給朋友的聚會照片，不是作品：修得自然、溫和。膚色要自然，暗的室內可以提亮，但不要改變現場的氣氛，"
           "不要做風格化的調色，不要裁掉任何人，水平歪了可以轉正。")  # fmt: skip
 
@@ -135,38 +137,43 @@ def listing(ctx: Ctx) -> list[dict]:
 # ---------------------------------------------------------------------- photos
 
 
-def _candidates(ctx: Ctx, events: list[int]) -> list[int]:
-    """The best frame of each burst, unless it is blurred or badly exposed. Photos the user picked always come."""
-    blur = ctx.settings.analysis.blur_below
+def _candidates(ctx: Ctx, events: list[int]) -> tuple[list[int], dict]:
+    """Every photo of the gathering, except the ones the user rejected, documents and files that cannot be read.
+
+    The library's own grouping is not used here: it joins photos that look alike within minutes, and at a party
+    the same table and the same people make almost every photo look like the one before, so an evening collapses
+    into a handful of groups. Burst frames stay, because one of them may be the frame where everyone's eyes are
+    open; near-identical ones are left out only when choosing. Blur and exposure are judged, not assumed.
+    """
     ids = ",".join(str(int(e)) for e in events) or "NULL"
-    out = []
-    for r in ctx.db.all(f"SELECT id, sharp, flags, flag, is_best FROM photos WHERE error IS NULL AND event_id IN ({ids}) "
-                        "AND COALESCE(category,'') <> 'document' ORDER BY taken_ts, id"):  # fmt: skip
-        if r["flag"] == "pick":
+    rows = ctx.db.all(f"SELECT id, error, flag, category FROM photos WHERE event_id IN ({ids}) ORDER BY taken_ts, id")
+    out, why = [], {"total": len(rows), "rejected": 0, "documents": 0, "unreadable": 0}
+    for r in rows:
+        if r["error"] is not None:
+            why["unreadable"] += 1
+        elif r["flag"] == "reject":
+            why["rejected"] += 1
+        elif (r["category"] or "") == "document" and r["flag"] != "pick":
+            why["documents"] += 1
+        else:
             out.append(r["id"])
-            continue
-        if not r["is_best"] or r["flag"] == "reject":
-            continue
-        if (r["sharp"] is not None and r["sharp"] < blur) or ({"overexposed", "underexposed"} & set(json.loads(r["flags"] or "[]"))):
-            continue
-        out.append(r["id"])
-    return out
+    return out, why
 
 
 def refresh(ctx: Ctx, pid: int) -> dict:
     """Brings the photo list up to date with the library. What the model and the user said about a photo is kept."""
     p = get(ctx, pid)
-    want = _candidates(ctx, p["event_ids"])
+    want, why = _candidates(ctx, p["event_ids"])
     have = {r["photo_id"] for r in ctx.db.all("SELECT photo_id FROM party_photos WHERE party_id=?", (pid,))}
     with ctx.db.tx() as c:
         for ph in want:
             if ph not in have:
                 c.execute("INSERT INTO party_photos(party_id, photo_id) VALUES (?,?)", (pid, ph))
         gone = have - set(want)
-        for ph in gone:  # gone from the events, or now blurred, unless the user said to keep it
+        for ph in gone:  # gone from the events or rejected since, unless the user said to keep it here
             c.execute("DELETE FROM party_photos WHERE party_id=? AND photo_id=? AND COALESCE(mine,'')<>'keep'", (pid, ph))
     _put(ctx, pid, segments=_parts(ctx, pid, p.get("segments")))
-    return {"photos": len(want), "added": len(set(want) - have)}
+    return {"photos": len(want), "added": len(set(want) - have), "left_out": why}
 
 
 def _rows(ctx: Ctx, pid: int) -> list[dict]:
@@ -295,10 +302,13 @@ LOOK_SYSTEM = (
     "- caption 只描述畫面裡看得到的事，不要猜人名、關係或身分。\n"
     "只輸出 JSON，用繁體中文。"
 )
+LOOK_V = 2  # the reading changed (a close-up and a focus verdict): earlier readings are done again
+FOCUS = ("sharp", "soft", "blurry")
 LOOK_SCHEMA = {
     "type": "object",
     "properties": {
         "people": {"type": "integer"},
+        "focus": {"type": "string", "enum": list(FOCUS)},
         "kind": {"type": "string", "enum": list(KINDS)},
         "eyes_closed": {"type": "boolean"},
         "faces": {"type": "integer"},
@@ -307,9 +317,12 @@ LOOK_SCHEMA = {
         "flaws": {"type": "array", "items": {"type": "string", "enum": FLAWS}},
         "caption": {"type": "string"},
     },
-    "required": ["people", "kind", "eyes_closed", "faces", "moment", "share", "flaws", "caption"],
+    "required": ["people", "focus", "kind", "eyes_closed", "faces", "moment", "share", "flaws", "caption"],
 }
-LOOK_ASK = ("請看這張聚會照片並回答：\n- people：畫面裡大約有幾個人（看得到臉或身體的）\n- kind：合照 group、人物 people、抓拍 candid、食物 food、場地 venue、"
+LOOK_ASK = ("第一張是整張聚會照片，第二張是從原圖放大的局部（最大的那張臉，沒有臉就是畫面中央），用來看清不清楚、眼睛有沒有張開。請回答：\n"
+            "- people：畫面裡大約有幾個人（看得到臉或身體的）\n"
+            "- focus：看第二張，主體清不清楚。sharp 清楚；soft 略軟，但在手機上看不太出來；blurry 糊掉（手震、對焦失敗、人在動），"
+            "在手機上就看得出來。對焦在背景、人是糊的也算 blurry\n- kind：合照 group、人物 people、抓拍 candid、食物 food、場地 venue、"
             "細節 detail、其他 other\n- eyes_closed：有沒有人明顯閉著眼睛（沒有人就是 false）\n- faces：人的表情自然好看的程度，1 到 5（沒有人就給 3）\n"
             "- moment：有沒有拍到氣氛或有趣的瞬間，1 到 5\n- share：照片裡的人會不會想收到這張，1 到 5\n- flaws：有的問題，沒有就給空陣列\n"
             "- caption：一句話描述畫面，30 個字以內")  # fmt: skip
@@ -322,14 +335,44 @@ def _clean_look(d: dict) -> dict:
         except (TypeError, ValueError):
             return default
 
-    return {"people": n(d.get("people"), 0, 200, 0), "kind": d.get("kind") if d.get("kind") in KINDS else "other",
+    flaws = [f for f in (d.get("flaws") or []) if f in FLAWS][:4]
+    focus = d.get("focus") if d.get("focus") in FOCUS else "soft"  # not said: not counted as sharp
+    if "模糊" in flaws:
+        focus = "blurry"
+    return {"v": LOOK_V, "focus": focus, "people": n(d.get("people"), 0, 200, 0), "kind": d.get("kind") if d.get("kind") in KINDS else "other",
             "eyes_closed": bool(d.get("eyes_closed")), "faces": n(d.get("faces")), "moment": n(d.get("moment")), "share": n(d.get("share")),
-            "flaws": [f for f in (d.get("flaws") or []) if f in FLAWS][:4], "caption": str(d.get("caption") or "").strip()[:60]}  # fmt: skip
+            "flaws": flaws, "caption": str(d.get("caption") or "").strip()[:60]}  # fmt: skip
+
+
+def current(lk: dict | None) -> bool:
+    """Read the way photos are read now. An older reading is used until it is done again, but never chooses alone."""
+    return bool(lk) and lk.get("v", 1) >= LOOK_V
+
+
+CLOSE = 2400  # the close-up is cut from a picture this large
+
+
+def close_up(ctx: Ctx, ph: int, box: tuple | None) -> bytes:
+    """The largest face, or the middle of the frame, at close to full detail: enough to see focus and eyes."""
+    im, _ = imaging.load_image(ctx.look(ph, CLOSE))
+    W, H = im.size
+    if box:
+        x, y, w, h = box
+        side = max(w * W, h * H) * 2.4
+        cx, cy = (x + w / 2) * W, (y + h / 2) * H
+    else:
+        side = 0.42 * min(W, H)
+        cx, cy = W / 2, H / 2
+    side = min(max(side, 256), W, H)
+    left, top = min(max(cx - side / 2, 0), W - side), min(max(cy - side / 2, 0), H - side)
+    crop = im.crop((round(left), round(top), round(left + side), round(top + side)))
+    return imaging.jpeg_bytes(imaging.resized(crop.convert("RGB"), 768), 90)
 
 
 def look(ctx: Ctx, pid: int, progress=lambda done, total, msg: None, cancelled=lambda: False, redo: bool = False) -> dict:
-    """The on-device model reads every photo not read yet. Photos go to the local model only."""
-    todo = [r for r in _rows(ctx, pid) if redo or not r["look"]]
+    """The on-device model reads every photo not read the current way. Photos go to the local model only."""
+    todo = [r for r in _rows(ctx, pid) if redo or not current(r["look"])]
+    who = faces.in_photos(ctx, [r["photo_id"] for r in todo])
     vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
     px = ctx.settings.local.image_px
     n = failed = 0
@@ -339,7 +382,9 @@ def look(ctx: Ctx, pid: int, progress=lambda done, total, msg: None, cancelled=l
         if cancelled():
             break
         try:
-            d = _clean_look(vlm.chat_json(LOOK_SYSTEM, LOOK_ASK, [ctx.look_bytes(r["photo_id"], px)], LOOK_SCHEMA, max_tokens=500))
+            big = max(who.get(r["photo_id"], []), key=lambda f: f["px"], default=None)
+            shots = [ctx.look_bytes(r["photo_id"], px), close_up(ctx, r["photo_id"], (big["x"], big["y"], big["w"], big["h"]) if big else None)]
+            d = _clean_look(vlm.chat_json(LOOK_SYSTEM, LOOK_ASK, shots, LOOK_SCHEMA, max_tokens=500))
         except local_vlm.LocalModelError:
             failed += 1
             if failed >= 5 and n == 0:
@@ -358,46 +403,95 @@ def look(ctx: Ctx, pid: int, progress=lambda done, total, msg: None, cancelled=l
 # ---------------------------------------------------------------------- choose
 
 
+SOFT_FACE = 0.35   # a face this much less detailed than the evening's typical face is taken as blurred
+SOFT_PHOTO = 0.35  # the same for the whole frame, when no face is large enough to measure
+
+
+def measure(ctx: Ctx, rows: list[dict], who: dict[int, list[dict]] | None = None) -> None:
+    """Adds to each row what decides it: `blur` (sharp, soft, blurry), `ok` (may be chosen by the program) and `s`.
+
+    Two witnesses for blur: the model's verdict on the close-up, and a measurement against this evening's own
+    photos (dim rooms make every photo softer, so a fixed line would not do). The model has the last word on a
+    photo it calls sharp; a measured soft face it did not call sharp counts as blurred.
+    """
+    who = who if who is not None else faces.in_photos(ctx, [r["photo_id"] for r in rows])
+    face = {}
+    for r in rows:
+        big = [f["sharp"] for f in who.get(r["photo_id"], []) if f["px"] >= 60 and f["sharp"] is not None]
+        if big:
+            face[r["photo_id"]] = max(big)
+    fmed = float(np.median(list(face.values()))) if len(face) >= 5 else None
+    pmed = float(np.median([r["sharp"] for r in rows if r["sharp"]])) if sum(1 for r in rows if r["sharp"]) >= 5 else None
+    for r in rows:
+        ph, lk = r["photo_id"], r.get("look") or {}
+        if ph in face:
+            soft = fmed is not None and face[ph] < SOFT_FACE * fmed
+        else:
+            soft = pmed is not None and (r["sharp"] or 0) < SOFT_PHOTO * pmed
+        focus = lk.get("focus")
+        if focus == "blurry" or (soft and focus != "sharp"):
+            r["blur"] = "blurry"
+        elif focus == "soft" or soft:
+            r["blur"] = "soft"
+        else:
+            r["blur"] = "sharp"
+        r["measured_soft"] = soft
+        r["s"] = score(r)
+        r["ok"] = r["blur"] != "blurry" and not lk.get("eyes_closed")
+
+
 def score(r: dict) -> float:
     """0-100: would the people in it want it. Without the model's reading, the photo's own quality stands in."""
     q = min(max((r["vlm_score"] if r.get("vlm_score") is not None else (r["aesthetic"] or 50)) / 100, 0.0), 1.0)  # both out of 100
     lk = r.get("look")
+    blur = {"soft": 12, "blurry": 40}.get(r.get("blur"), 0)
     if not lk:
-        return round(100 * (0.25 + 0.5 * q), 1)
+        return round(max(100 * (0.25 + 0.5 * q) - blur, 0.0), 1)
     s = 100 * (0.45 * (lk["share"] - 1) / 4 + 0.2 * ((lk["faces"] - 1) / 4 if lk["people"] else 0.6) + 0.2 * (lk["moment"] - 1) / 4 + 0.15 * q)
     if lk["eyes_closed"]:
         s -= 25
-    s -= 8 * len([f for f in lk["flaws"] if f != "閉眼"][:2])
+    s -= blur + 8 * len([f for f in lk["flaws"] if f not in ("閉眼", "模糊")][:2])
     return round(max(s, 0.0), 1)
 
 
 def _good_of(f: dict, r: dict) -> bool:
     """A photo that shows this face well enough to count as a good photo of them."""
-    lk = r.get("look") or {}
-    return f["known"] and f["px"] >= faces.MIN_ID_PX and (f["sharp"] or 0) >= 25 and not lk.get("eyes_closed") and score(r) >= 35
+    return f["known"] and f["px"] >= faces.MIN_ID_PX and r.get("ok", True) and r.get("blur") != "soft" and r.get("s", score(r)) >= 35
 
 
 def choose(ctx: Ctx, pid: int) -> dict:
     """The program's selection. The user's keep and drop always win; everything else is chosen again."""
     p = get(ctx, pid)
     spec, segs = p["spec"], p["segments"] or []
+    before = set(chosen_ids(ctx, pid))
     rows = [r for r in _rows(ctx, pid) if r["mine"] != "drop"]
     if not rows:
-        return {"chosen": 0}
-    for r in rows:
-        r["s"] = score(r)
+        return {"chosen": 0, "added": 0, "removed": len(before), "unread": 0, "held_back": 0, "short": 0}
+    who = faces.in_photos(ctx, [r["photo_id"] for r in rows])
+    measure(ctx, rows, who)
+    read = any(current(r["look"]) for r in rows)
+    # what the program may pick: read the way photos are read now (unless nothing is, without the model), not blurred, eyes open
+    pool = [r for r in rows if r["ok"] and (current(r["look"]) or not read)]
+    unread = sum(1 for r in rows if read and not current(r["look"]) and r["mine"] != "keep")
+    held_back = sum(1 for r in rows if not r["ok"] and r["mine"] != "keep")
     part = _part_of(rows, segs) if segs else {r["photo_id"]: 0 for r in rows}
     nparts = max(part.values()) + 1
     _, vid, mat = ctx.vectors()
     vrow = {int(v): i for i, v in enumerate(vid)}
 
+    when = {r["photo_id"]: r["taken_ts"] for r in rows}
+
     def alike(a: int, b: int) -> bool:
-        return a in vrow and b in vrow and float(mat[vrow[a]] @ mat[vrow[b]]) >= SAME
+        if a not in vrow or b not in vrow:
+            return False
+        sim = float(mat[vrow[a]] @ mat[vrow[b]])
+        close = when.get(a) is not None and when.get(b) is not None and abs(when[a] - when[b]) <= SAME_S
+        return sim >= IDENTICAL or (close and sim >= SAME)
 
     chosen: dict[int, str] = {r["photo_id"]: "你留下的" for r in rows if r["mine"] == "keep"}
     target = max(spec["count"], len(chosen))
     left = target - len(chosen)
-    by_part = [sorted([r for r in rows if part[r["photo_id"]] == k], key=lambda r: -r["s"]) for k in range(nparts)]
+    by_part = [sorted([r for r in pool if part[r["photo_id"]] == k], key=lambda r: -r["s"]) for k in range(nparts)]
     weights = [math.sqrt(len(b)) for b in by_part]
     quota = [max(1, round(left * w / (sum(weights) or 1))) if b else 0 for w, b in zip(weights, by_part)]
 
@@ -418,12 +512,12 @@ def choose(ctx: Ctx, pid: int) -> dict:
             if take(r, f"「{segs[k]['title'] if k < len(segs) else '這一段'}」裡最好的幾張之一"):
                 quota[k] -= 1
     # everyone who came gets good photos of themselves
-    who = faces.in_photos(ctx, [r["photo_id"] for r in rows])
     by_id = {r["photo_id"]: r for r in rows}
+    in_pool = {r["photo_id"] for r in pool}
     folks = [pe for pe in faces.people(ctx, [r["photo_id"] for r in rows]) if not pe["hidden"] and len(pe["photos"]) >= 2]
     added = []
     for pe in sorted(folks, key=lambda pe: len(pe["photos"])):
-        good = [ph for ph in pe["photos"] if ph in by_id and any(f["person_id"] == pe["id"] and _good_of(f, by_id[ph]) for f in who.get(ph, []))]
+        good = [ph for ph in pe["photos"] if ph in in_pool and any(f["person_id"] == pe["id"] and _good_of(f, by_id[ph]) for f in who.get(ph, []))]
         need = min(spec["per_person"], len(good)) - sum(ph in chosen for ph in good)
         for ph in sorted((g for g in good if g not in chosen), key=lambda g: -by_id[g]["s"]):
             if need <= 0:
@@ -432,7 +526,7 @@ def choose(ctx: Ctx, pid: int) -> dict:
             if take(by_id[ph], f"補上 {label} 的照片"):
                 added.append(ph)
                 need -= 1
-    for r in sorted(rows, key=lambda r: -r["s"]):  # short of the count, when parts were small: the best of the rest
+    for r in sorted(pool, key=lambda r: -r["s"]):  # short of the count, when parts were small: the best of the rest
         if len(chosen) >= target:
             break
         take(r, "整場裡分數高的")
@@ -452,7 +546,9 @@ def choose(ctx: Ctx, pid: int) -> dict:
         c.execute("UPDATE party_photos SET auto=0, why=NULL WHERE party_id=?", (pid,))
         for ph, why in chosen.items():
             c.execute("UPDATE party_photos SET auto=1, why=? WHERE party_id=? AND photo_id=?", (why, pid, ph))
-    return {"chosen": len(chosen), "for_people": len([a for a in added if a in chosen])}
+    after = set(chosen_ids(ctx, pid))
+    return {"chosen": len(after), "for_people": len([a for a in added if a in chosen]), "added": len(after - before), "removed": len(before - after),
+            "unread": unread, "held_back": held_back, "short": max(target - len(after), 0)}  # fmt: skip
 
 
 def decide(ctx: Ctx, pid: int, photo_id: int, mine: str | None) -> None:
@@ -474,6 +570,7 @@ def coverage(ctx: Ctx, pid: int) -> list[dict]:
     ids = list(rows)
     shared = set(chosen_ids(ctx, pid))
     who = faces.in_photos(ctx, ids)
+    measure(ctx, list(rows.values()), who)
     out = []
     for pe in faces.people(ctx, ids):
         good = {ph for ph in pe["photos"] if any(f["person_id"] == pe["id"] and _good_of(f, rows[ph]) for f in who.get(ph, []))}
@@ -793,19 +890,22 @@ def state(ctx: Ctx, pid: int) -> dict:
     ids = [r["photo_id"] for r in rows]
     shared = set(chosen_ids(ctx, pid))
     who = faces.in_photos(ctx, ids)
+    measure(ctx, rows, who)
     photos = []
     for r in rows:
         ph = r["photo_id"]
-        photos.append({"photo_id": ph, "part": part.get(ph, 0), "score": score(r), "look": r["look"], "auto": bool(r["auto"]), "why": r["why"],
+        photos.append({"photo_id": ph, "part": part.get(ph, 0), "score": r["s"], "look": r["look"], "auto": bool(r["auto"]), "why": r["why"],
+                       "blur": r["blur"], "measured_soft": r["measured_soft"], "read": current(r["look"]),
                        "mine": r["mine"], "shared": ph in shared, "time": _clock(r["taken_ts"]),
                        "people": [{"id": f["person_id"], "name": f["name"] or ""} for f in who.get(ph, []) if f["person_id"] and not f["hidden"]],
                        "faces": len(who.get(ph, []))})  # fmt: skip
     scanned = len(ids) - len(faces.unscanned(ctx, ids))
-    looked = sum(1 for r in rows if r["look"])
+    looked = sum(1 for r in rows if current(r["look"]))
+    _, left_out = _candidates(ctx, p["event_ids"])
     events = [dict(r) for r in ctx.db.all(f"SELECT id, title, start_ts, end_ts, count FROM events WHERE id IN ({','.join(str(e) for e in p['event_ids'])})")]
     return {
         "id": p["id"], "name": p["name"], "spec": p["spec"], "tones": list(TONES), "sizes": list(SIZES), "events": events,
-        "segments": segs, "photos": photos, "shared": len(shared),
+        "segments": segs, "photos": photos, "shared": len(shared), "left_out": left_out,
         "faces": {"scanned": scanned, "total": len(ids), "ready": faces.models_ready(ctx), **faces.unknown_faces(ctx, ids)},
         "people": coverage(ctx, pid),
         "looked": looked,
