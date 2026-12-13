@@ -599,3 +599,28 @@ table.history tr.best td { background: rgba(124,196,127,.06); }
 .pair.big.one { max-width: 50%; }
 .entry select.layout { height: 26px; font-size: 12px; padding: 0 6px; }
 
+
+/* gatherings */
+.outing.picked { border-color: var(--local); }
+.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.person { display: flex; flex-direction: column; gap: 5px; align-items: flex-start; }
+.person img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; cursor: pointer; background: var(--panel-2); }
+.person input { width: 100%; }
+.facegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+.face { display: flex; flex-direction: column; gap: 5px; align-items: center; }
+.face img { width: 88px; height: 88px; border-radius: 8px; object-fit: cover; }
+.part { display: flex; flex-direction: column; gap: 8px; }
+.part input.title { width: 220px; font-weight: 600; }
+.ptiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
+.ptile { position: relative; border-radius: 6px; outline: 2px solid transparent; outline-offset: 1px; }
+.ptile img { width: 100%; aspect-ratio: 3/2; object-fit: cover; border-radius: 5px; display: block; cursor: pointer; opacity: .45; filter: grayscale(.5); }
+.ptile.on, .ptile.keep { outline-color: var(--local); }
+.ptile.on img, .ptile.keep img { opacity: 1; filter: none; }
+.ptile.drop { outline-color: var(--bad); }
+.ptile .score { position: absolute; left: 5px; top: 5px; font-size: 11px; padding: 0 5px; border-radius: 4px; background: rgba(0,0,0,.6); color: #fff; }
+.ptile .mine { position: absolute; right: 5px; top: 5px; font-size: 11px; padding: 0 5px; border-radius: 4px; background: rgba(0,0,0,.6); color: #fff; }
+.ptile .chip { position: absolute; left: 5px; bottom: 5px; font-size: 11px; }
+.ptile .zoom { position: absolute; right: 5px; bottom: 5px; padding: 3px; border-radius: 4px; background: rgba(0,0,0,.55); color: #fff; display: none; }
+.ptile:hover .zoom { display: flex; }
+.coverprev { max-width: 420px; width: 100%; border-radius: 6px; cursor: zoom-out; }
+pre.sent { white-space: pre-wrap; font-size: 12.5px; line-height: 1.6; max-height: 60vh; overflow: auto; background: var(--bg); padding: 12px; border-radius: 6px; }

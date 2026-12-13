@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (bench, book, cloud, config, contest, editing, exhibition, export, gear, grouping, imaging, local_vlm, masters, mentor, notebook, pipeline, places, retouch,
+from . import (bench, book, cloud, config, contest, editing, exhibition, export, faces, gear, grouping, imaging, local_vlm, masters, mentor, notebook, party, pipeline, places, retouch,
                retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, tone, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
@@ -315,6 +315,36 @@ class BatchIn(BaseModel):
 class DecideIn(BaseModel):
     ids: list[int]
     action: str            # accept | reject | revert
+
+
+class PartyIn(BaseModel):
+    name: str | None = None
+    events: list[int] | None = None
+    spec: dict | None = None
+
+
+class PrepareIn(BaseModel):
+    faces: bool = True     # find and group faces on this computer
+    look: bool = True      # the on-device model reads each photo
+    redo: bool = False     # read again photos read before
+
+
+class MineIn(BaseModel):
+    mine: str | None = None  # keep | drop | None: back to the program's choice
+
+
+class TitleIn(BaseModel):
+    title: str
+
+
+class PersonIn(BaseModel):
+    name: str | None = None
+    hidden: bool | None = None
+    into: int | None = None  # merge this person into another
+
+
+class PartyDecideIn(BaseModel):
+    action: str            # accept | reject
 
 
 class AdoptIn(BaseModel):
@@ -1228,6 +1258,176 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
     def exhibition_reveal(xid: int, body: RevealIn):
         _show(xid)
         folder = exhibition.package_folder(ctx, xid, body.at)
+        if folder is None:
+            raise HTTPException(404, "這個資料夾已經不在原本的位置")
+        _show_in_file_manager(str(folder))
+        return {"ok": True}
+
+    # ------------------------------------------------------------- gatherings
+
+    def _party(gid: int) -> dict:
+        try:
+            return party.state(ctx, gid)
+        except KeyError:
+            raise HTTPException(404, "找不到這個聚會")
+
+    @app.get("/api/parties")
+    def parties():
+        return party.listing(ctx)
+
+    @app.post("/api/parties")
+    def create_party(body: PartyIn):
+        return _party(party.create(ctx, body.name or "", body.events or [], body.spec))
+
+    @app.get("/api/parties/{gid}")
+    def get_party(gid: int):
+        return _party(gid)
+
+    @app.put("/api/parties/{gid}")
+    def put_party(gid: int, body: PartyIn):
+        _party(gid)
+        party.update(ctx, gid, body.name, body.spec)
+        return _party(gid)
+
+    @app.delete("/api/parties/{gid}")
+    def delete_party(gid: int):
+        party.delete(ctx, gid)
+        return {"ok": True}
+
+    @app.post("/api/parties/{gid}/prepare")
+    def party_prepare(gid: int, body: PrepareIn):
+        """Faces, the on-device reading of each photo, the parts of the evening and a selection. Nothing leaves the computer."""
+        _party(gid)
+        return jobs.submit("party_prepare", "整理聚會照片", lambda job: party.prepare(ctx, gid, job, body.faces, body.look, body.redo)).to_dict()
+
+    @app.post("/api/parties/{gid}/choose")
+    def party_choose(gid: int):
+        _party(gid)
+        return {**party.choose(ctx, gid), **_party(gid)}
+
+    @app.patch("/api/parties/{gid}/photos/{photo_id}")
+    def party_mine(gid: int, photo_id: int, body: MineIn):
+        _party(gid)
+        party.decide(ctx, gid, photo_id, body.mine)
+        return _party(gid)
+
+    @app.put("/api/parties/{gid}/parts/{k}")
+    def party_part(gid: int, k: int, body: TitleIn):
+        _party(gid)
+        try:
+            party.rename_part(ctx, gid, k, body.title)
+        except KeyError:
+            raise HTTPException(404, "沒有這一段")
+        return _party(gid)
+
+    @app.get("/api/faces/{face_id}.jpg")
+    def face_crop(face_id: int):
+        try:
+            data = faces.crop(ctx, face_id)
+        except KeyError:
+            raise HTTPException(404, "找不到這張臉")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/people/{person}")
+    def person_faces(person: int, party_id: int | None = None):
+        ids = [r["photo_id"] for r in ctx.db.all("SELECT photo_id FROM party_photos WHERE party_id=?", (party_id,))] if party_id else None
+        for pe in faces.people(ctx, ids):
+            if pe["id"] == person:
+                return pe
+        raise HTTPException(404, "找不到這個人")
+
+    @app.put("/api/people/{person}")
+    def put_person(person: int, body: PersonIn):
+        try:
+            if body.into is not None:
+                faces.merge(ctx, person, body.into)
+                person = body.into
+            if body.name is not None:
+                person = faces.name(ctx, person, body.name)
+            if body.hidden is not None:
+                faces.hide(ctx, person, body.hidden)
+        except KeyError:
+            raise HTTPException(404, "找不到這個人")
+        return {"id": person}
+
+    @app.post("/api/faces/{face_id}/not")
+    def face_not_them(face_id: int):
+        try:
+            faces.not_them(ctx, face_id)
+        except KeyError:
+            raise HTTPException(404, "找不到這張臉")
+        return {"ok": True}
+
+    @app.post("/api/parties/{gid}/retouch")
+    def party_retouch(gid: int):
+        """Gentle edits proposed by the on-device model for the photos to be shared. Nothing is applied."""
+        _party(gid)
+        ids = party.chosen_ids(ctx, gid)
+
+        def run(job):
+            job.stage = "地端模型後製"
+            return retouch_batch.run(ctx, job, 0, "all", False, 1, ids=ids, note=party.GENTLE)
+
+        return jobs.submit("retouch_batch", "聚會照片後製", run).to_dict()
+
+    @app.post("/api/parties/{gid}/retouch/decide")
+    def party_retouch_decide(gid: int, body: PartyDecideIn):
+        if body.action not in ("accept", "reject"):
+            raise HTTPException(400, "不支援的動作")
+        st = _party(gid)
+        out = retouch_batch.decide(ctx, st["retouch"]["pending"], body.action)
+        return {"done": out["done"], "skipped": out["skipped"], **_party(gid)}
+
+    @app.get("/api/parties/{gid}/words/text")
+    def party_words_text(gid: int):
+        """Exactly what the writer is given. Text only."""
+        _party(gid)
+        return {"text": party.words_text(ctx, gid)}
+
+    @app.post("/api/parties/{gid}/words")
+    def party_words(gid: int, body: CopyIn):
+        _party(gid)
+        party.write_words(ctx, gid, body.use_cloud)
+        return _party(gid)
+
+    @app.put("/api/parties/{gid}/words")
+    def party_words_edit(gid: int, body: dict):
+        _party(gid)
+        party.set_words(ctx, gid, body)
+        return _party(gid)
+
+    @app.get("/api/parties/{gid}/estimate")
+    def party_estimate(gid: int):
+        _party(gid)
+        return party.estimate(ctx, gid)
+
+    @app.get("/api/parties/{gid}/cover")
+    def party_cover(gid: int):
+        st = _party(gid)
+        ids = party.chosen_ids(ctx, gid)
+        if not ids:
+            raise HTTPException(404, "還沒有選好照片")
+        rows = party._rows(ctx, gid)
+        part = party._part_of(rows, st["segments"]) if st["segments"] else {}
+        tiles = [imaging.load_image(ctx.look(ph, 640))[0].convert("RGB") for ph in party.highlights(rows, ids, part)]
+        day = next((f for f in party._event_facts(ctx, party.get(ctx, gid)) if f), "")
+        im = party.collage(tiles, st["name"], f"{day}　{len(ids)} 張".strip(), side=1200)
+        return Response(imaging.jpeg_bytes(im, 85), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/parties/{gid}/package")
+    def party_package(gid: int, body: HandInIn):
+        _party(gid)
+
+        def run(job):
+            job.stage = "輸出分享照片"
+            return party.build(ctx, gid, body.dest, body.zip, job.progress)
+
+        return jobs.submit("party_package", "輸出聚會照片", run).to_dict()
+
+    @app.post("/api/parties/{gid}/reveal")
+    def party_reveal(gid: int, body: RevealIn):
+        _party(gid)
+        folder = party.package_folder(ctx, gid, body.at)
         if folder is None:
             raise HTTPException(404, "這個資料夾已經不在原本的位置")
         _show_in_file_manager(str(folder))

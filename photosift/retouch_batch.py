@@ -37,7 +37,7 @@ def _stored(ctx: Ctx) -> dict[int, dict]:
     return out
 
 
-def queue(ctx: Ctx, scope: str = "picks", edges: bool = False) -> dict:
+def queue(ctx: Ctx, scope: str = "picks", edges: bool = False, ids: list[int] | None = None) -> dict:
     """The photos a batch would work on, best first, and why the others are left out.
 
     `waiting`: no edit, and no proposal made with the rules that apply to the photo now.
@@ -46,6 +46,8 @@ def queue(ctx: Ctx, scope: str = "picks", edges: bool = False) -> dict:
     """
     rules = notebook.current(ctx, KIND)["rules"]
     where = "error IS NULL AND is_best=1 AND COALESCE(flag,'') != 'reject'" + (" AND flag='pick'" if scope == "picks" else "")
+    if ids is not None:  # a set chosen elsewhere, such as the photos a gathering will share
+        where = f"error IS NULL AND id IN ({','.join(str(int(i)) for i in ids) or 'NULL'})"
     rows = ctx.db.all(f"SELECT id FROM photos WHERE {where} ORDER BY (flag='pick') DESC, COALESCE(vlm_score, prefilter, 0) DESC, id")
     kept = _stored(ctx)
     out = {"order": [r["id"] for r in rows], "waiting": [], "edited": [], "done": [], "marks": {}, "rules": rules}
@@ -68,10 +70,14 @@ def plan(ctx: Ctx, scope: str = "picks", edges: bool = False) -> dict:
             "picks": ctx.db.val("SELECT COUNT(*) FROM photos WHERE flag='pick' AND error IS NULL AND is_best=1")}  # fmt: skip
 
 
-def run(ctx: Ctx, job: Job, limit: int = DEFAULT, scope: str = "picks", edges: bool = False, rounds: int = 1) -> dict:
-    """The on-device model proposes an edit for each waiting photo. Nothing is applied. Costs no tokens."""
+def run(ctx: Ctx, job: Job, limit: int = DEFAULT, scope: str = "picks", edges: bool = False, rounds: int = 1,
+        ids: list[int] | None = None, note: str = "") -> dict:
+    """The on-device model proposes an edit for each waiting photo. Nothing is applied. Costs no tokens.
+
+    `ids` limits the batch to those photos; `note` is a word to the model about what the edits are for.
+    """
     vlm = local_vlm.LocalVLM(ctx.settings.local, role="judge")
-    q = queue(ctx, scope, edges)
+    q = queue(ctx, scope, edges, ids)
     ids = q["waiting"][:limit] if limit else q["waiting"]
     rounds = max(0, min(rounds, 2))
     n = proposed = crops = failed = 0
@@ -83,7 +89,7 @@ def run(ctx: Ctx, job: Job, limit: int = DEFAULT, scope: str = "picks", edges: b
         try:
             base = retouch.base_image(ctx, pid)
             st = retouch.photo_stats(ctx, pid, base)
-            d, recipe, history = retouch.propose_local(ctx, vlm, pid, base, st, rounds, note=retouch.EDGES if edges else "")
+            d, recipe, history = retouch.propose_local(ctx, vlm, pid, base, st, rounds, note="\n".join(n for n in (note, retouch.EDGES if edges else "") if n))
         except local_vlm.LocalModelError:
             failed += 1
             if failed >= 5 and n == 0:

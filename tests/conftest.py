@@ -398,6 +398,11 @@ class FakeProvider:
         elif "verdict" in props:
             data = {"verdict": "less", "exposure": -1, "contrast": 0, "highlights": 0, "shadows": 0, "warmth": 0,
                     "saturation": 0, "comment": "有點過亮"}  # fmt: skip
+        elif "message" in props and "thanks" in props:  # a gathering: words for the group chat, one line a part
+            text = "\n".join(p for p in parts if isinstance(p, str))
+            titles = _re.findall(r"^時段 \d+「(.+?)」", text, flags=_re.M)
+            data = {"message": "照片整理好了，大家自己挑喜歡的存 📷", "parts": [{"title": t, "line": f"{t}的時候"} for t in titles],
+                    "thanks": "謝謝大家，下次再聚！"}  # fmt: skip
         else:
             raise AssertionError(f"unexpected schema: {list(props)}")
         return CloudResult(data=data, input_tokens=1000 * max(len(images), 1), output_tokens=200, model=self.model,
@@ -417,7 +422,7 @@ class FakeProvider:
 
 @pytest.fixture
 def fakes(monkeypatch):
-    from photosift import cloud, contest, exhibition, local_vlm, mentor, retouch, submission
+    from photosift import cloud, contest, exhibition, local_vlm, mentor, party, retouch, submission
 
     vlm = FakeVLM()
     prov = FakeProvider()
@@ -428,4 +433,5 @@ def fakes(monkeypatch):
     monkeypatch.setattr(submission, "get_provider", lambda *a, **k: prov)
     monkeypatch.setattr(mentor, "get_provider", lambda *a, **k: prov)
     monkeypatch.setattr(exhibition, "get_provider", lambda *a, **k: prov)
+    monkeypatch.setattr(party, "get_provider", lambda *a, **k: prov)
     return vlm, prov

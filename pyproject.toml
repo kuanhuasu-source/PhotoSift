@@ -24,6 +24,7 @@ dependencies = [
     "pywebview>=5.3; sys_platform == 'darwin' or sys_platform == 'win32'",
     "tzdata>=2026.6",
     "python-pptx>=1.0.2",
+    "opencv-python-headless>=4.10",
 ]
 
 [project.scripts]

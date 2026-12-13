@@ -5,6 +5,7 @@ import { Contests } from './contest.js';
 import { Settings } from './settings.js';
 import { Mentor } from './mentor.js';
 import { Exhibitions } from './exhibition.js';
+import { Parties } from './party.js';
 import { ToneMaster } from './tone.js';
 
 function parseHash() {
@@ -50,6 +51,14 @@ function jobSummary(j) {
       + (r.tokens ? `，用了 ${n0(r.tokens)} tokens（只送文字）。` : '。') + (r.failed.length ? `${r.failed.map((f) => f.camera).join('、')} 沒有成功：${r.failed[0].error}` : '')
       + (r.written.length ? '每一項都標了把握度，不確定的請對照相機或說明書。' : '');
   }
+  if (j.kind === 'party_prepare') {
+    const parts = [];
+    if (r.faces) parts.push(`找了 ${r.faces.scanned} 張的人臉，分出 ${r.people.new_people} 位新的人` + (r.people.joined ? `、${r.people.joined} 張臉認出是已經取名的人` : ''));
+    if (r.look) parts.push(`地端模型看了 ${r.look.looked} 張` + (r.look.failed ? `（${r.look.failed} 張失敗）` : ''));
+    parts.push(`選了 ${r.choose.chosen} 張` + (r.choose.for_people ? `，其中 ${r.choose.for_people} 張是為了讓每個人都有照片` : ''));
+    return '整理好了：' + parts.join('；') + '。' + (r.look_error ? `地端模型沒有回應（${r.look_error}），先用照片品質選。` : '') + '照片沒有離開這台電腦。';
+  }
+  if (j.kind === 'party_package') return `分享資料夾完成：${r.count} 張照片、封面拼圖和文案，共 ${(r.bytes / 1e6).toFixed(1)} MB${r.zip ? '，另外壓好了 zip' : ''}。原始檔沒有變動。`;
   if (j.kind === 'retouch_batch') {
     if (!r.looked) return r.failed ? `地端模型沒有回應，${r.failed} 張都沒有提案。` : '沒有等著提案的照片。';
     return `地端模型看了 ${r.looked} 張：${r.proposed} 張提出後製` + (r.crops ? `（其中 ${r.crops} 張有裁切）` : '')
@@ -150,7 +159,7 @@ function App() {
   const startJob = (path, body) => api(path, { method: 'POST', body: body || {} }).then(() => refresh()).catch(fail);
 
   const ctx = { status, refresh, go, openLibrary, startJob, jobTick, running };
-  const nav = [['library', '圖庫', 'grid'], ['organize', '整理', 'layers'], ['contest', '比賽選片', 'trophy'], ['exhibit', '展覽', 'frame'], ['mentor', '大師', 'cap'],
+  const nav = [['library', '圖庫', 'grid'], ['organize', '整理', 'layers'], ['contest', '比賽選片', 'trophy'], ['exhibit', '展覽', 'frame'], ['party', '聚會分享', 'people'], ['mentor', '大師', 'cap'],
     ['tone', '調色大師', 'palette'], ['settings', '設定', 'gear']];
   const s = status || {};
   const local = s.local || {};
@@ -180,6 +189,7 @@ function App() {
         ${route.view === 'organize' && html`<${Organize} tab=${route.arg || 'events'} />`}
         ${route.view === 'contest' && html`<${Contests} id=${route.arg ? +route.arg : null} />`}
         ${route.view === 'exhibit' && html`<${Exhibitions} id=${route.arg ? +route.arg : null} />`}
+        ${route.view === 'party' && html`<${Parties} id=${route.arg ? +route.arg : null} />`}
         ${route.view === 'mentor' && html`<${Mentor} arg=${route.arg || 'habits'} />`}
         ${route.view === 'tone' && html`<${ToneMaster} />`}
         ${route.view === 'settings' && html`<${Settings} />`}

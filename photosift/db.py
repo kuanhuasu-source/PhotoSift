@@ -280,6 +280,55 @@ CREATE TABLE IF NOT EXISTS knowledge (
     kind TEXT NOT NULL DEFAULT 'judge'   -- judge | retouch: one library for each skill
 );
 
+-- Faces found on the device (YuNet), with a 128-number signature (SFace) for telling people apart.
+-- Boxes are fractions of the upright picture. Nothing about a face ever leaves the computer.
+CREATE TABLE IF NOT EXISTS faces (
+    id INTEGER PRIMARY KEY,
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    x REAL, y REAL, w REAL, h REAL,
+    score REAL,
+    px INTEGER,                 -- width of the face in pixels on the 1600 px preview
+    sharp REAL,                 -- detail on the face itself: a soft face spoils a portrait however sharp the rest is
+    emb BLOB,                   -- float32 x 128; NULL when the face is too small to tell who it is
+    person_id INTEGER REFERENCES people(id) ON DELETE SET NULL,
+    by_user INTEGER NOT NULL DEFAULT 0,     -- the user put it there: never moved by clustering
+    not_people TEXT             -- json: people the user said this is not
+);
+CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
+CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
+CREATE TABLE IF NOT EXISTS face_scans (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    at REAL NOT NULL, found INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS people (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',          -- '' until the user names them
+    hidden INTEGER NOT NULL DEFAULT 0,      -- strangers, staff: not someone the album has to cover
+    created_at REAL NOT NULL
+);
+
+-- A gathering shared with the friends who were there: chosen from one or more events.
+CREATE TABLE IF NOT EXISTS parties (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    event_ids TEXT NOT NULL,    -- json
+    spec TEXT NOT NULL,         -- json: how many photos, output size, words
+    segments TEXT,              -- json: [{start, end, title}] the parts of the evening
+    words TEXT,                 -- json: the group message and a line per part
+    packages TEXT               -- json: log of folders made
+);
+CREATE TABLE IF NOT EXISTS party_photos (
+    party_id INTEGER NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    look TEXT,                  -- json: the on-device model's reading as a photo to share
+    look_model TEXT,
+    auto INTEGER NOT NULL DEFAULT 0,        -- chosen by the program
+    why TEXT,                   -- why the program chose it
+    mine TEXT,                  -- keep | drop: the user's word, which always wins
+    PRIMARY KEY (party_id, photo_id)
+);
+
 CREATE TABLE IF NOT EXISTS cloud_calls (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
