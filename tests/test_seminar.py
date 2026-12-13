@@ -514,3 +514,12 @@ def test_seminar_over_http(client):
     assert client.put("/api/settings", json=body).status_code == 200
     assert [p["name"] for p in client.get("/api/settings").json()["panel"]] == ["Gemini・gemini-4-argon・effort medium", "Claude・預設模型・命令列・effort high"]
     assert json.dumps(client.get("/api/seminar").json()["outgoing"]["teachers"][1]["label"], ensure_ascii=False) == '"評審乙"'
+
+
+def test_retired_models_point_to_ones_still_offered(ctx):
+    offered = {m for v in cloud.MODELS.values() for m, _ in v}
+    for name, r in cloud.RETIRED.items():
+        assert r["use"] in offered and name not in offered and r["what"]
+    assert cloud.SUGGESTED["gemini"]["model"] not in cloud.RETIRED
+    with TestClient(create_app(ctx)) as client:
+        assert client.get("/api/settings").json()["retired"]["gemini-4-argon"]["use"] == "gemini-4-carbon"

@@ -1703,6 +1703,7 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             "providers": cloud.LABELS,
             "efforts": {f"{p}/{a}": v for (p, a), v in cloud.EFFORTS.items()},
             "suggested": cloud.SUGGESTED,
+            "retired": cloud.RETIRED,
             "cli_capable": list(cloud.CLI_CAPABLE),
             "access": {p: list(v) for p, v in cloud.ACCESS.items()},
             "models": {f"{p}/{a}": [{"id": m, "note": note} for m, note in v] for (p, a), v in cloud.MODELS.items()},

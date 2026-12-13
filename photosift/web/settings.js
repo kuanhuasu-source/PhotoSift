@@ -148,20 +148,23 @@ function EffortSelect({ levels, value, onChange }) {
 }
 
 // A model chosen from the candidates, or typed in. `live` are names the vendor listed just now.
-function ModelPicker({ options, live, value, onChange, allowDefault }) {
+function ModelPicker({ options, live, value, onChange, allowDefault, retired }) {
+  const gone = value && (retired || {})[value];
   const all = [...(options || []), ...(live || []).filter((m) => !(options || []).some((o) => o.id === m)).map((m) => ({ id: m, note: '' }))];
   const [typing, setTyping] = useState(false);
   const known = value ? all.some((o) => o.id === value) : true;
   const custom = typing || !known;
   const pick = (v) => { if (v === '__custom') setTyping(true); else { setTyping(false); onChange(v); } };
-  return html`<div class="row gap-s" style="align-items:stretch">
+  return html`<div class="stack gap-s"><div class="row gap-s" style="align-items:stretch">
     <select style="flex:1;min-width:0" value=${custom ? '__custom' : value || ''} onChange=${(e) => pick(e.target.value)}>
       ${allowDefault ? html`<option value="">工具的預設</option>` : !value ? html`<option value="">請選擇模型</option>` : ''}
       ${all.map((o) => html`<option value=${o.id}>${o.id}${o.note ? `　${o.note}` : ''}</option>`)}
       <option value="__custom">自己輸入…</option></select>
     ${custom && html`<input type="text" class="mono" style="flex:1;min-width:0" value=${value || ''} placeholder="模型名稱"
       onChange=${(e) => onChange(e.target.value.trim())} />`}
-  </div>`;
+  </div>
+  ${gone && html`<div class="note bad small">${gone.what}
+    <button class="btn sm" style="margin-left:8px" onClick=${() => { setTyping(false); onChange(gone.use); }}>改用 ${gone.use}</button></div>`}</div>`;
 }
 
 function testToast(r, who) {
@@ -213,7 +216,7 @@ function CloudCard({ s, keys, providers, data, upd, reload }) {
   const setModel = (v) => (viaCli ? upd('cloud', { cli_models: { ...s.cli_models, [tool]: v } }) : upd('cloud', { models: { ...s.models, [p]: v } })).then(reload);
   const sug = data.suggested[p] || {};
   const modelField = html`<div class="field" style="width:420px"><span>${providers[p]} 模型${viaCli ? `（${T.tool}）` : ''}</span>
-    <${ModelPicker} options=${data.models[way]} live=${live[way]} value=${model} onChange=${setModel} allowDefault=${viaCli} /></div>
+    <${ModelPicker} options=${data.models[way]} live=${live[way]} value=${model} onChange=${setModel} allowDefault=${viaCli} retired=${data.retired} /></div>
     <button class="btn" style="margin-top:23px" disabled=${!!busy} title="向供應商查詢現在可用的模型，加進選單" onClick=${list}>
       ${busy === 'list' ? html`<span class="spin"></span>` : ''} 更新清單</button>`;
   const effortField = html`<div class="field" style="width:170px"><span>思考深度（effort）</span>
@@ -307,7 +310,7 @@ function PanelCard({ s, data, upd, reload }) {
             ${Object.entries(data.providers).map(([k, label]) => html`<option value=${k}>${label}</option>`)}</select>
           <select value=${t.access} onChange=${(e) => patch(i, fresh(t.provider, e.target.value))}>
             ${(data.access[t.provider] || ['api']).map((a) => html`<option value=${a}>${a === 'api' ? 'API key' : CLI[toolKey(t.provider, a)].tool}</option>`)}</select>
-          <${ModelPicker} options=${data.models[`${t.provider}/${t.access}`]} value=${t.model || ''} allowDefault=${t.access !== 'api'}
+          <${ModelPicker} options=${data.models[`${t.provider}/${t.access}`]} value=${t.model || ''} allowDefault=${t.access !== 'api'} retired=${data.retired}
             onChange=${(v) => patch(i, { model: v })} />
           <${EffortSelect} levels=${data.efforts[`${t.provider}/${t.access}`] || []} value=${t.effort} onChange=${(v) => patch(i, { effort: v })} />
           <button class="btn sm" disabled=${busy >= 0} onClick=${() => test(i)}>${busy === i ? html`<span class="spin"></span>` : '測試'}</button>

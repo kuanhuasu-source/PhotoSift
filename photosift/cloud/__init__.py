@@ -67,29 +67,36 @@ EFFORTS = {
     ("gemini", "cli"): [],
     ("gemini", "agy"): ["low", "medium", "high", "xhigh", "max"],
 }
-# A starting point for judging photographs, as of November 2026. Model names go out of date: the
+# A starting point for judging photographs, as of December 2026. Model names go out of date: the
 # comparison a seminar prints, made on the user's own photos, is the thing to trust over this table.
 SUGGESTED = {
-    "as_of": "2026-11",
+    "as_of": "2026-12",
     "claude": {"model": "claude-opus-5-5", "effort": "medium", "saver": "claude-sonnet-5-5"},
     "openai": {"model": "gpt-6.2-sol", "effort": "medium", "saver": "gpt-6.1-terra"},
-    "gemini": {"model": "gemini-4-argon", "effort": "medium", "saver": "gemini-3.8-flash"},
+    "gemini": {"model": "gemini-4-carbon", "effort": "medium", "saver": "gemini-3.8-flash"},
 }
-# The models offered in Settings, checked in November 2026: (name, a few words on what it is for).
+# Models the vendor has shut down or is about to: what happens to a request for one, and what to use instead.
+RETIRED = {
+    "gemini-4-argon": {"on": "2026-12-15", "use": "gemini-4-carbon",
+                       "what": "Google 在 12 月 15 日停用 Gemini 4 Argon，之後的請求會自動轉給 Gemini 4 Carbon，並按 Carbon 的價格計費（12 月起兩者都是每百萬 tokens 4／20 美元）。"},
+    "gpt-6.2-astra": {"on": "", "use": "gpt-6.3-astra",
+                      "what": "OpenAI 在 12 月 11 日推出 GPT-6.3 Astra 取代 6.2，API 價格相同（8／40 美元）。6.2 目前還能用。"},
+}  # fmt: skip
+# The models offered in Settings, checked in December 2026: (name, a few words on what it is for).
 # Any other name can still be typed in, and the live list from the vendor is merged in when asked for.
 MODELS = {
     ("claude", "api"): [("claude-opus-5-5", "建議：判斷力和價格的平衡"), ("claude-fable-5-2", "最強，價格是 Opus 的兩倍"),
                         ("claude-sonnet-5-5", "較省，適合量大的初選"), ("claude-haiku-5-5", "最快最便宜")],
     ("claude", "cli"): [("opus", "建議"), ("fable", "最強，最耗訂閱額度"), ("sonnet", "較省"), ("haiku", "最快")],
-    ("openai", "api"): [("gpt-6.2-sol", "建議：日常主力"), ("gpt-6.2-astra", "最強，也最貴"),
+    ("openai", "api"): [("gpt-6.2-sol", "建議：日常主力，2／10 美元"), ("gpt-6.3-astra", "最強，12 月 11 日推出，8／40 美元"),
                         ("gpt-6.1-terra", "較省，擅長看圖"), ("gpt-6-luna", "最快最便宜")],
-    ("openai", "cli"): [("gpt-6.2-sol", "Codex 的預設"), ("gpt-6.2-astra", "最強，最耗訂閱額度"),
+    ("openai", "cli"): [("gpt-6.2-sol", "日常主力"), ("gpt-6.3-astra", "最強，最耗訂閱額度"),
                         ("gpt-6.1-terra", "較省，擅長看圖"), ("gpt-6-luna", "最快")],
-    ("gemini", "api"): [("gemini-4-argon", "建議：Gemini 4 的主力"), ("gemini-4-carbon", "給最難的任務"),
-                        ("gemini-4-neon", "11 月新增，介於 Carbon 和 Hydrogen 之間"), ("gemini-4-hydrogen", "日常用，較便宜"),
-                        ("gemini-3.8-flash", "較省，適合量大的初選"), ("gemini-flash-latest", "永遠指向最新的 Flash，目前是 3.8")],
-    ("gemini", "agy"): [("gemini-4-argon", "建議"), ("gemini-4-carbon", "給最難的任務"), ("gemini-4-neon", "11 月新增"),
-                        ("gemini-4-hydrogen", "日常用"), ("gemini-3.8-flash", "較省訂閱額度")],
+    ("gemini", "api"): [("gemini-4-carbon", "建議：Argon 停用後的接替，4／20 美元"), ("gemini-4-neon", "較快較省，3／15 美元"),
+                        ("gemini-4-hydrogen", "日常用，1.5／7.5 美元"), ("gemini-3.8-flash", "最省，適合量大的初選；1 月 1 日起漲一倍"),
+                        ("gemini-flash-latest", "永遠指向最新的 Flash，目前是 3.8")],
+    ("gemini", "agy"): [("gemini-4-carbon", "建議"), ("gemini-4-neon", "較快"), ("gemini-4-hydrogen", "日常用"),
+                        ("gemini-3.8-flash", "較省訂閱額度")],
     ("gemini", "cli"): [("gemini-3.8-flash", "較省"), ("gemini-3.1-pro-preview-customtools", "工具自己會選的那個"),
                         ("gemini-3.5-flash-lite", "最快")],
 }  # fmt: skip
