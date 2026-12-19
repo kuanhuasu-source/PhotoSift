@@ -19,8 +19,14 @@ function jobSummary(j) {
   if (j.kind === 'analyze') {
     const parts = [`${n0(r.photos || 0)} 張照片`, `${r.events || 0} 個事件`, `${r.groups || 0} 組連拍或重複`];
     if (r.annotated) parts.push(`地端模型標註 ${r.annotated} 張`);
-    return `分析完成：${parts.join('、')}。` + (r.annotate_error ? `（標註未執行：${r.annotate_error}）` : '');
+    const c = r.cleanup;
+    return `分析完成：${parts.join('、')}。` + (r.annotate_error ? `（標註未執行：${r.annotate_error}）` : '')
+      + (c && c.listed ? `另外找到 ${c.listed} 張可能該刪的照片（模糊、曝光、誤按、連拍裡較糊的），到「整理 → 清理」可以一次移到垃圾桶。` : '');
   }
+  if (j.kind === 'cleanup_scan') return `找到 ${r.listed} 張可能該刪的照片，勾了 ${r.selected} 張` + (r.doubt ? `；${r.doubt} 張可疑的可以請地端模型看` : '') + '。';
+  if (j.kind === 'cleanup_check') return `地端模型看了 ${r.checked} 張` + (r.failed ? `（${r.failed} 張失敗）` : '') + `，現在勾了 ${r.selected} 張。` + (r.left ? `還有 ${r.left} 張沒看完。` : '');
+  if (j.kind === 'cleanup_trash') return `已經把 ${r.trashed} 張照片移到垃圾桶（約 ${(r.bytes / 1e6).toFixed(0)} MB），清空垃圾桶之前都可以放回原處。`
+    + (r.failed.length ? `${r.failed.length} 張沒有移成功，例如 ${r.failed[0].file}：${r.failed[0].error}` : '');
   if (j.kind === 'annotate') {
     const s = r.rescored;
     return `地端模型標註了 ${r.annotated} 張` + (r.failed ? `，${r.failed} 張失敗` : '') + '。'

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import grouping, ingest, local_vlm, notebook
+from . import cleanup, grouping, ingest, local_vlm, notebook
 from .context import Ctx
 from .embedder import embed_images, get_embedder
 from .jobs import Job
@@ -153,6 +153,7 @@ def analyze(ctx: Ctx, job: Job, annotate_limit: int = 0) -> dict:
     job.stage = f"3/{stages} 分組、事件與分類"
     out.update(grouping.rebuild(ctx, job.progress))
     ctx.bump()
+    out["cleanup"] = cleanup.scan(ctx, job.progress)  # the obvious misses, ready to clear before anything else
     if annotate_limit and not job.cancelled():
         job.stage = f"4/{stages} 地端模型標註"
         try:

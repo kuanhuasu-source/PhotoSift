@@ -1,18 +1,18 @@
 import { html, useState, useEffect, api, fail, toast, useApp, Icon, n0, fmtDay, FLAW, thumb } from './ui.js';
 import { PhotoViewer } from './library.js';
 
-const TABS = [['events', '事件'], ['places', '地點'], ['themes', '主題'], ['groups', '連拍與重複'], ['flaws', '技術瑕疵']];
+const TABS = [['cleanup', '清理'], ['events', '事件'], ['places', '地點'], ['themes', '主題'], ['groups', '連拍與重複'], ['flaws', '技術瑕疵']];
 
 export function Organize({ tab }) {
   const { go, status } = useApp();
   return html`<div class="page">
     <div class="page-head"><h1>整理</h1>
-      <span class="sub">這裡的分類都是虛擬相簿，只存在 PhotoSift 的資料庫裡，原始檔的位置不會改變。</span></div>
+      <span class="sub">這裡的分類都是虛擬相簿，只存在 PhotoSift 的資料庫裡，原始檔的位置不會改變；只有「清理」在你確認後會把勾選的照片移到垃圾桶。</span></div>
     <div class="tabs">${TABS.map(([k, l]) => html`<button class="tab ${tab === k ? 'on' : ''}" onClick=${() => go('organize', k)}>${l}</button>`)}</div>
     ${status && !status.analysed
       ? html`<div class="empty"><p>分析照片之後，這裡會出現自動整理的結果。</p></div>`
       : html`${tab === 'events' && html`<${Events} />`}${tab === 'themes' && html`<${Themes} />`}
-          ${tab === 'groups' && html`<${Groups} />`}${tab === 'places' && html`<${Places} />`}${tab === 'flaws' && html`<${Flaws} />`}`}
+          ${tab === 'groups' && html`<${Groups} />`}${tab === 'places' && html`<${Places} />`}${tab === 'flaws' && html`<${Flaws} />`}${tab === 'cleanup' && html`<${Cleanup} />`}`}
   </div>`;
 }
 
@@ -154,5 +154,61 @@ function Flaws() {
     <div class="albums">${Object.entries(FLAW).map(([k, label]) => html`<div class="card" style="cursor:pointer" onClick=${() => openLibrary({ quality: k, sort: 'tech' })}>
       <div class="row"><h2 class="grow">${label}</h2><b class="num" style="font-size:20px">${n0(f[k])}</b></div>
       <p class="small muted">${desc[k]}</p></div>`)}</div>
+  </div>`;
+}
+
+// Clearing out the obvious misses right after a scan: ticked ones go to the system Trash in one go.
+const mbs = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(0)} MB`);
+
+function Cleanup() {
+  const { jobTick, startJob, status } = useApp();
+  const [d, setD] = useState(null);
+  const [all, setAll] = useState(false);
+  const [view, setView] = useState(null);
+  const load = () => api('/cleanup').then(setD).catch(fail);
+  useEffect(() => { load(); }, [jobTick]);
+  if (!d) return null;
+  const local = status ? status.local : {};
+  const sel = (ids, v) => api('/cleanup/select', { body: { ids, sel: v } }).then(setD).catch(fail);
+  const ids = d.groups.flatMap((g) => g.items.map((it) => it.photo_id));
+  const trash = () => {
+    if (!window.confirm(`把勾選的 ${d.selected} 張照片（約 ${mbs(d.bytes)}）移到垃圾桶？\n\n原始檔（和旁邊同名的 RAW）會移到 Mac 的垃圾桶，清空垃圾桶之前都可以「放回原處」；同時從 PhotoSift 移除。`)) return;
+    startJob('/cleanup/trash');
+  };
+  const n = all ? d.unlooked : d.to_check;
+  const mins = Math.max(1, Math.ceil((n * 6) / 60));
+  return html`<div class="stack">
+    <p class="note local">分析完先把明顯的失誤清掉，後面的標註、選片、聚會和比賽都會快很多。畫面量測（不需要模型）找模糊、太暗、過曝、誤按，以及連拍裡比同一串最清楚那張明顯糊的；拿不準的再請地端模型看，它也會看構圖（主體被切掉、歪斜、沒有主體）。
+      剪影、夜景、追焦這類刻意的拍法，模型會說可以留。你挑選過、給過星等、放進展覽或聚會裡留下的照片不會列出來；每串連拍最清楚的那張不會被勾。</p>
+    <div class="row wrap">
+      <span class="grow">相片庫 ${n0(d.total)} 張，列出 <b>${n0(d.listed)}</b> 張可能該刪，已勾 <b>${n0(d.selected)}</b> 張（約 ${mbs(d.bytes)}）${d.to_check ? `，${d.to_check} 張可疑的還沒請模型看` : ''}。</span>
+      <button class="btn" onClick=${() => startJob('/cleanup/scan')}>重新找</button>
+      <button class="btn local" disabled=${!local.ok || !n} title=${local.ok ? '' : '地端模型沒有連上'} onClick=${() => startJob('/cleanup/check', { everything: all })}>${n ? `地端模型看${all ? '全部' : '可疑的'}（${n0(n)} 張，約 ${mins >= 90 ? `${(mins / 60).toFixed(1)} 小時` : `${mins} 分鐘`}）` : '沒有可疑的要給模型看'}</button>
+      <button class="btn primary" disabled=${!d.selected} onClick=${trash}>移到垃圾桶（${n0(d.selected)} 張）</button>
+    </div>
+    <label class="check small"><input type="checkbox" checked=${all} onChange=${(e) => setAll(e.target.checked)} /> 也請模型逐張看構圖：還沒看過的 ${n0(d.unlooked)} 張都看，比較久</label>
+    ${!d.listed && html`<div class="empty"><p>${d.scanned_at ? '沒有找到明顯有問題的照片。' : '按「重新找」開始。之後每次分析完也會自動找一次。'}</p></div>`}
+    ${d.groups.map((g) => {
+      const on = g.items.filter((it) => it.on).length;
+      return html`<section class="part" key=${g.k}>
+        <div class="row"><h2 class="grow">${g.label}　<span class="small muted">${g.items.length} 張，勾了 ${on} 張</span></h2>
+          <a class="small" onClick=${() => sel(g.items.map((it) => it.photo_id), true)}>全勾</a>
+          <a class="small" onClick=${() => sel(g.items.map((it) => it.photo_id), false)}>全不勾</a>
+          <a class="small faint" onClick=${() => sel(g.items.map((it) => it.photo_id), null)}>照程式的</a></div>
+        <p class="small muted">${g.desc}</p>
+        <div class="ptiles">${g.items.map((it) => {
+          const m = it.model;
+          const tip = [it.file, ...it.reasons.map((r) => `${r.level === 'sure' ? '確定' : '可疑'}：${r.detail || r.k}`),
+            m && `地端模型：${m.delete ? '該刪' : m.intended ? '刻意的拍法，可以留' : '可以留'}${m.why ? `（${m.why}）` : ''}${m.problems.length ? `，${m.problems.join('、')}` : ''}`,
+            it.protect && '這串連拍最清楚的一張，不會自動勾'].filter(Boolean).join('\n');
+          return html`<div key=${it.photo_id} class="ptile ${it.on ? 'drop' : 'keep'}" title=${tip}>
+            <img loading="lazy" src=${thumb(it.photo_id)} alt="" onClick=${() => sel([it.photo_id], !it.on)} />
+            ${it.on && html`<span class="mine">刪</span>`}
+            <span class="tags">${it.doubt && html`<span class="chip">可疑</span>`}${it.protect && html`<span class="chip local">這串最清楚</span>`}
+              ${m && html`<span class="chip ${m.delete ? 'bad' : 'local'}">${m.delete ? '模型：刪' : '模型：留'}</span>`}</span>
+            <a class="zoom" onClick=${() => setView({ ids, index: ids.indexOf(it.photo_id) })} title="看大圖"><${Icon} name="search" size=${13} /></a></div>`;
+        })}</div></section>`;
+    })}
+    ${view && html`<${PhotoViewer} ids=${view.ids} index=${view.index} onClose=${() => { setView(null); load(); }} />`}
   </div>`;
 }

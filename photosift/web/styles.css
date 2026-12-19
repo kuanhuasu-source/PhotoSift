@@ -626,6 +626,9 @@ table.history tr.best td { background: rgba(124,196,127,.06); }
 pre.sent { white-space: pre-wrap; font-size: 12.5px; line-height: 1.6; max-height: 60vh; overflow: auto; background: var(--bg); padding: 12px; border-radius: 6px; }
 .ptile .tags { position: absolute; left: 5px; bottom: 5px; display: flex; gap: 3px; }
 .ptile .tags .chip { position: static; }
+.ptile .tags .chip { background: rgba(0,0,0,.68); color: #fff; }
+.ptile .tags .chip.local { color: #8fe0c4; }
+.ptile .tags .chip.bad { color: #ffb4a6; }
 
 /* race day */
 .burstwrap { display: flex; justify-content: center; margin-bottom: 8px; }

@@ -318,6 +318,16 @@ CREATE TABLE IF NOT EXISTS parties (
     words TEXT,                 -- json: the group message and a line per part
     packages TEXT               -- json: log of folders made
 );
+CREATE TABLE IF NOT EXISTS cleanup (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    reasons TEXT,               -- json: [{k, level: sure | doubt, detail}] from the measurements
+    protect INTEGER NOT NULL DEFAULT 0,     -- the sharpest frame of its burst: never ticked by the program
+    model TEXT,                 -- json: the on-device model's verdict {delete, problems, intended, why}
+    model_name TEXT,
+    sel INTEGER,                -- 1 | 0: the user ticked or unticked it; NULL: the program's choice
+    at REAL
+);
+
 CREATE TABLE IF NOT EXISTS party_photos (
     party_id INTEGER NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
     photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,

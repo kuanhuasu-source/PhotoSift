@@ -45,7 +45,7 @@ export function Settings() {
 
       <div class="card stack">
         <div class="row"><div class="grow"><h2>相片資料夾</h2>
-          <div class="sub">可以加入多個資料夾，子資料夾會一併掃描。PhotoSift 只讀取，不會搬動、修改或刪除你的檔案。</div></div>
+          <div class="sub">可以加入多個資料夾，子資料夾會一併掃描。PhotoSift 只讀取，不會搬動、修改或刪除你的檔案；只有「整理 → 清理」在你確認後會把勾選的照片移到垃圾桶。</div></div>
           <button class="btn" onClick=${addFolder}><${Icon} name="folder" size=${14} /> 加入資料夾</button>
           <button class="btn primary" disabled=${running || !folders.length} onClick=${() => startJob('/analyze')}><${Icon} name="play" size=${14} /> 開始分析</button></div>
         ${folders.length > 0 && html`<table><tbody>${folders.map((f) => html`<tr>

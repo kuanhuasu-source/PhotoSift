@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (bench, book, cloud, config, contest, editing, exhibition, export, faces, gear, grouping, imaging, local_vlm, masters, mentor, notebook, party, pipeline, places, retouch,
+from . import (bench, book, cleanup, cloud, config, contest, editing, exhibition, export, faces, gear, grouping, imaging, local_vlm, masters, mentor, notebook, party, pipeline, places, retouch,
                retouch_batch, retouch_seminar, seminar, shootplan, sport, submission, sun, taste, taxonomy, tone, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
@@ -350,6 +350,15 @@ class PartyDecideIn(BaseModel):
 class BurstIn(BaseModel):
     photo_id: int
     action: str            # pick: this frame instead | none: nothing from this burst | reset: the program's choice
+
+
+class CleanSelIn(BaseModel):
+    ids: list[int]
+    sel: bool | None = None  # tick, untick, or back to the program's choice
+
+
+class CheckIn(BaseModel):
+    everything: bool = False  # also every photo not looked at yet, for composition
 
 
 class AdoptIn(BaseModel):
@@ -852,6 +861,35 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
                 f"SELECT {LIST_COLS} FROM photos p WHERE p.group_id=? ORDER BY p.is_best DESC, p.prefilter DESC", (gid,))  # fmt: skip
             out.append({"id": gid, "photos": [photo_dict(m) for m in members]})
         return {"total": total, "groups": out}
+
+    # ---------------------------------------------------------------- clearing out
+
+    @app.get("/api/cleanup")
+    def cleanup_state():
+        return cleanup.state(ctx)
+
+    @app.post("/api/cleanup/scan")
+    def cleanup_scan():
+        return jobs.submit("cleanup_scan", "找明顯有問題的照片", lambda job: cleanup.scan(ctx, job.progress)).to_dict()
+
+    @app.post("/api/cleanup/check")
+    def cleanup_check(body: CheckIn):
+        """The on-device model looks at the doubtful photos. Nothing leaves the computer."""
+        def run(job):
+            job.stage = "地端模型看可疑的照片"
+            return cleanup.check(ctx, job.progress, job.cancelled, body.everything)
+
+        return jobs.submit("cleanup_check", "地端模型看可疑的照片", run).to_dict()
+
+    @app.post("/api/cleanup/select")
+    def cleanup_select(body: CleanSelIn):
+        cleanup.decide(ctx, body.ids, body.sel)
+        return cleanup.state(ctx)
+
+    @app.post("/api/cleanup/trash")
+    def cleanup_trash():
+        """The ticked originals go to the system Trash, where they can be put back until it is emptied."""
+        return jobs.submit("cleanup_trash", "把問題照片移到垃圾桶", lambda job: cleanup.trash(ctx, job.progress)).to_dict()
 
     @app.get("/api/facets")
     def facets():

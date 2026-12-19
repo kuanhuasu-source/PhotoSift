@@ -88,7 +88,7 @@ export function Library({ filters, setFilters }) {
   if (status && !status.photos && !running) {
     return html`<div class="page"><div class="empty">
       <h2>${status.folders ? '還沒有分析過的照片' : '先加入相片資料夾'}</h2>
-      <p>PhotoSift 只會讀取你的照片，分類、評分與挑選都記錄在自己的資料庫裡，不會搬動、修改或刪除任何原始檔。</p>
+      <p>PhotoSift 只會讀取你的照片，分類、評分與挑選都記錄在自己的資料庫裡，不會搬動、修改或刪除任何原始檔（只有「整理 → 清理」在你確認後會把勾選的失誤照片移到垃圾桶）。</p>
       ${status.folders
         ? html`<button class="btn primary" onClick=${() => startJob('/analyze')}><${Icon} name="play" size=${14} /> 開始分析</button>`
         : html`<button class="btn primary" onClick=${() => go('settings')}><${Icon} name="folder" size=${14} /> 加入資料夾</button>`}
