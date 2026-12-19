@@ -131,10 +131,15 @@ def test_a_race_day_is_sorted_to_the_subject(raceday):
     ctx, gid, at, seen, prov = raceday
     out = party.prepare(ctx, gid, Job(1, "p", "t"), do_look=False)  # first the faces, so the user can say who the subject is
     assert out["faces"]["scanned"] == 50 and not seen["bursts"]
-    kid = next(pe for pe in faces.people(ctx) if at[(2, 0, 1)] in pe["photos"])
-    faces.name(ctx, kid["id"], "弟弟")
-    party.update(ctx, gid, spec={"subject": kid["id"], "refs": [{"photo_id": at[(2, 3, 0)], "x": 0.5, "y": 0.4}]})
-    assert sport.reference(ctx, party.get(ctx, gid)["spec"]) is not None
+    # the user picks two photos and clicks: on the face in one, on the body where no face was found in the other
+    party.update(ctx, gid, spec={"who": "弟弟", "refs": [{"photo_id": at[(2, 0, 1)], "x": 0.49, "y": 0.45},
+                                                         {"photo_id": at[(2, 3, 0)], "x": 0.5, "y": 0.4}]})
+    spec = party.get(ctx, gid)["spec"]
+    assert sport.resolve(ctx, spec["refs"][0]) and sport.resolve(ctx, spec["refs"][1]) is None
+    found = sport.subject_faces(ctx, spec, list(at.values()))
+    assert {ph for (race, b, f), ph in at.items() if race == 2 and (race, b) != SUBJECT_HIDDEN} == \
+        {ctx.db.val("SELECT photo_id FROM faces WHERE id=?", (fid,)) for fid in found}  # every face of the subject, and no one else's
+    assert sport.reference(ctx, spec) is not None
 
     out = party.prepare(ctx, gid, Job(2, "p", "t"))
     # the subject's race read in full and first; the others, only their most promising bursts
@@ -155,7 +160,8 @@ def test_a_race_day_is_sorted_to_the_subject(raceday):
     panned = {p["photo_id"]: p for p in st["photos"]}[at[(0, 0, 1)]]
     assert panned["blur"] == "sharp"  # the streaked background is not held against it
     bursts = st["sport"]["bursts"]
-    assert len(bursts) == 13 and sum(b["subject"] for b in bursts) == 4 and st["sport"]["subject"]["name"] == "弟弟"
+    assert len(bursts) == 13 and sum(b["subject"] for b in bursts) == 4 and st["sport"]["who"] == "弟弟"
+    assert st["sport"]["found"] == {"faces": 15, "photos": 15, "bursts": 4} and st["sport"]["refs"][0]["known"]
 
     # the user prefers another frame of a burst, and wants nothing from another
     other = at[(2, 0, 3)]
@@ -178,9 +184,7 @@ def test_a_race_day_is_sorted_to_the_subject(raceday):
 def test_kept_at_full_size_with_the_cameras_record_but_no_location(raceday, tmp_path):
     ctx, gid, at, *_ = raceday
     party.prepare(ctx, gid, Job(1, "p", "t"), do_look=False)
-    kid = next(pe for pe in faces.people(ctx) if at[(2, 0, 1)] in pe["photos"])
-    faces.name(ctx, kid["id"], "弟弟")
-    party.update(ctx, gid, spec={"subject": kid["id"]})
+    party.update(ctx, gid, spec={"who": "弟弟", "refs": [{"photo_id": at[(2, 0, 1)], "x": 0.49, "y": 0.31}]})
     party.choose(ctx, gid)
     out = party.build(ctx, gid, str(tmp_path / "out"))
     files = sorted((tmp_path / "out").rglob("照片/*.jpg"))
@@ -192,6 +196,16 @@ def test_kept_at_full_size_with_the_cameras_record_but_no_location(raceday, tmp_
         assert ex.get(0x010F) == "TestCam" and ex.get_ifd(0x8769).get(0x9003)  # camera and time kept
         assert 0x8825 not in ex and not ex.get_ifd(0x8825)  # the location is not
     assert not list((tmp_path / "out").rglob("分享文案.txt"))  # no words for a race day kept for oneself
+
+
+def test_the_subject_is_matched_to_the_faces_clicked_and_not_to_the_ones_refused():
+    rng = np.random.default_rng(5)
+    kid, twin = _unit(rng.normal(size=128)), None
+    twin = _unit(kid + 0.9 * _unit(rng.normal(size=128)))  # another child who looks a bit alike
+    cands = [(1, _unit(kid + rng.normal(scale=0.05, size=128))), (2, twin), (3, _unit(rng.normal(size=128)))]
+    assert set(sport.match(cands, [kid], [])) == {1, 2}  # close enough to pass on its own
+    assert set(sport.match(cands, [kid], [twin])) == {1}  # the user said that one is not him: faces like it go too
+    assert sport.match(cands, [], []) == {}
 
 
 def test_close_up_follows_the_runner(raceday):
@@ -216,6 +230,8 @@ def test_http(raceday):
     wait(c, job["id"])
     st = c.get(f"/api/parties/{gid}").json()
     assert st["shared"] > 0
+    faces_in = c.get(f"/api/photos/{at[(2, 0, 1)]}/faces").json()
+    assert len(faces_in) == 1 and faces_in[0]["known"] and 0 < faces_in[0]["x"] < 1
     ph = st["sport"]["bursts"][12]["frames"][0]
     st = c.post(f"/api/parties/{gid}/bursts", json={"photo_id": ph, "action": "pick"}).json()
     assert next(p for p in st["photos"] if p["photo_id"] == ph)["mine"] == "keep"

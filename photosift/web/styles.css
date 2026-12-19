@@ -640,3 +640,10 @@ pre.sent { white-space: pre-wrap; font-size: 12.5px; line-height: 1.6; max-heigh
 .refthumb { position: relative; width: 120px; }
 .refthumb img { width: 100%; aspect-ratio: 3/2; object-fit: cover; border-radius: 5px; display: block; }
 .refthumb .x { position: absolute; right: 4px; top: 2px; color: #fff; background: rgba(0,0,0,.6); border-radius: 4px; padding: 0 5px; cursor: pointer; }
+.facebox { position: absolute; border: 2px solid rgba(255,255,255,.9); box-shadow: 0 0 0 1px rgba(0,0,0,.5); border-radius: 4px; cursor: pointer; }
+.facebox:hover { border-color: var(--local); }
+.facebox.small { border-style: dashed; border-color: rgba(255,255,255,.5); }
+.pickgrid { flex: none; max-height: 24vh; overflow-y: auto; padding: 3px; margin-bottom: 8px; }
+.pickbig img { max-height: 46vh; }
+.refthumb.face { width: 72px; }
+.refthumb.face img { width: 72px; height: 72px; aspect-ratio: auto; border-radius: 50%; }

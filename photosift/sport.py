@@ -5,8 +5,9 @@ A sports gathering (party.py with kind "sport") is sorted differently from an ev
     times       sub-second capture times, so the frames of a burst fall in the order they were shot
     bursts      frames shot less than a second and a half apart, no longer than a runner takes to go past
     races       the day cut where the camera went quiet for minutes: one race, or one grade's race, each
-    subject     the one the photos are for (a brother, a daughter): a face group the user names as the
-                subject, and points the user clicks on in a few photos
+    subject     the one the photos are for (a brother, a daughter): the user picks a few photos and clicks
+                on them; the faces clicked are what they look like, and any face close enough to one of them
+                is theirs. Faces the user says are not them push the line back
     rank        in each burst, frames ranked by how sharp the runner is, not the frame: panning blurs the
                 background on purpose, so the sharpness of the whole picture says little
     judge       one call to the on-device model per burst: the scene, close-ups of the best few frames and
@@ -35,6 +36,7 @@ TOP = 3             # frames of each burst the model looks at closely
 CLOSE = 2400        # close-ups are cut from a picture this large, read from the original
 SPORT_V = 1         # the way bursts are read; a reading made another way is done again
 SOFT_RUNNER = 0.35  # a runner's face this much less detailed than the burst's best counts as soft
+MATCH = 0.42        # a face this close to one the user clicked is the subject (OpenCV gives 0.363 for one pair)
 FLAWS = ["閉眼", "跑者被切到", "被擋住", "背對鏡頭", "模糊", "對焦在背景", "太暗"]
 FOCUS = ("sharp", "soft", "blurry")
 SUBJECT = ("main", "present", "absent", "unknown")
@@ -131,8 +133,47 @@ def subject_of(ctx: Ctx, spec: dict) -> dict | None:
 
 
 def subject_name(ctx: Ctx, spec: dict) -> str:
+    if spec.get("who"):
+        return spec["who"]
     s = subject_of(ctx, spec)
     return (s and s["name"]) or "主角"
+
+
+def resolve(ctx: Ctx, ref: dict) -> dict | None:
+    """The face the user meant by clicking there: on the face, or on the body below it."""
+    best, gap = None, 1e9
+    for f in ctx.db.all("SELECT id, photo_id, x, y, w, h, px, emb FROM faces WHERE photo_id=?", (ref["photo_id"],)):
+        cx, cy = f["x"] + f["w"] / 2, f["y"] + f["h"] / 2
+        if abs(ref["x"] - cx) <= max(1.2 * f["w"], 0.03) and f["y"] - 0.5 * f["h"] <= ref["y"] <= f["y"] + 6 * f["h"]:
+            d = (ref["x"] - cx) ** 2 + (ref["y"] - cy) ** 2
+            if d < gap:
+                best, gap = dict(f), d
+    return best
+
+
+def match(cands: list[tuple[int, np.ndarray]], pos: list[np.ndarray], neg: list[np.ndarray]) -> dict[int, float]:
+    """Faces close enough to one the user clicked, and closer to it than to any the user said is someone else."""
+    if not pos or not cands:
+        return {}
+    m = np.stack([v for _, v in cands])
+    p = (m @ np.stack(pos).T).max(1)
+    n = (m @ np.stack(neg).T).max(1) if neg else np.full(len(cands), -1.0)
+    return {fid: round(float(a), 3) for (fid, _), a, b in zip(cands, p, n) if a >= MATCH and a > b}
+
+
+def subject_faces(ctx: Ctx, spec: dict, photo_ids: list[int]) -> dict[int, float]:
+    """The subject's faces in these photos, each with how close it is to the faces the user clicked (1: clicked)."""
+    refs = [f for f in (resolve(ctx, r) for r in spec.get("refs") or []) if f]
+    pos = [faces._unit(faces._vec(f["emb"])) for f in refs if f["emb"] is not None]
+    nots = set(spec.get("nots") or []) - {f["id"] for f in refs}
+    ids = ",".join(str(int(p)) for p in photo_ids) or "NULL"
+    rows = ctx.db.all(f"SELECT id, emb, px FROM faces WHERE photo_id IN ({ids}) AND emb IS NOT NULL")
+    neg = [faces._unit(faces._vec(r["emb"])) for r in ctx.db.all(f"SELECT emb FROM faces WHERE id IN ({','.join(str(int(i)) for i in nots) or 'NULL'}) AND emb IS NOT NULL")]
+    out = match([(r["id"], faces._unit(faces._vec(r["emb"]))) for r in rows if (r["px"] or 0) >= faces.MIN_ID_PX and r["id"] not in nots], pos, neg)
+    if not pos and spec.get("subject"):  # no clicks yet: the face group the user named as the subject
+        out = {r["id"]: 0.5 for r in ctx.db.all(f"SELECT id FROM faces WHERE photo_id IN ({ids}) AND person_id=?", (spec["subject"],)) if r["id"] not in nots}
+    out.update({f["id"]: 1.0 for f in refs})
+    return out
 
 
 def _square(im: Image.Image, cx: float, cy: float, side: float) -> Image.Image:
@@ -145,18 +186,6 @@ def _square(im: Image.Image, cx: float, cy: float, side: float) -> Image.Image:
 def reference(ctx: Ctx, spec: dict) -> bytes | None:
     """What the subject looks like, for the model: their best face with some of the body, and the user's clicks."""
     tiles: list[Image.Image] = []
-    s = subject_of(ctx, spec)
-    if s:
-        best = next((pe for pe in faces.people(ctx) if pe["id"] == s["id"]), None)
-        f = ctx.db.one("SELECT photo_id, x, y, w, h FROM faces WHERE id=?", (best["cover_face"],)) if best else None
-        if f:
-            try:
-                im, _ = imaging.load_image(ctx.preview(f["photo_id"], faces.PREVIEW))
-                W, H = im.size
-                fw = max(f["w"] * W, f["h"] * H)
-                tiles.append(_square(im, (f["x"] + f["w"] / 2) * W, (f["y"] + f["h"] / 2) * H + fw, fw * 3.2))
-            except OSError:
-                pass
     for ref in spec.get("refs") or []:
         if len(tiles) >= 3:
             break
@@ -168,7 +197,24 @@ def reference(ctx: Ctx, spec: dict) -> bytes | None:
         except OSError:
             continue
         W, H = im.size
-        tiles.append(_square(im, ref["x"] * W, ref["y"] * H, 0.35 * min(W, H)))
+        f = resolve(ctx, ref)
+        if f:  # the face clicked, and the body below it: the shirt and the number tell as much as the face
+            fw = max(f["w"] * W, f["h"] * H)
+            tiles.append(_square(im, (f["x"] + f["w"] / 2) * W, (f["y"] + f["h"] / 2) * H + 1.4 * fw, max(fw * 4, 0.25 * min(W, H))))
+        else:
+            tiles.append(_square(im, ref["x"] * W, ref["y"] * H, 0.35 * min(W, H)))
+    s = subject_of(ctx, spec) if not tiles else None
+    if s:
+        best = next((pe for pe in faces.people(ctx) if pe["id"] == s["id"]), None)
+        f = ctx.db.one("SELECT photo_id, x, y, w, h FROM faces WHERE id=?", (best["cover_face"],)) if best else None
+        if f:
+            try:
+                im, _ = imaging.load_image(ctx.preview(f["photo_id"], faces.PREVIEW))
+                W, H = im.size
+                fw = max(f["w"] * W, f["h"] * H)
+                tiles.append(_square(im, (f["x"] + f["w"] / 2) * W, (f["y"] + f["h"] / 2) * H + fw, fw * 3.2))
+            except OSError:
+                pass
     if not tiles:
         return None
     side = 384
@@ -181,14 +227,15 @@ def reference(ctx: Ctx, spec: dict) -> bytes | None:
 # ------------------------------------------------------------------------ rank
 
 
-def rank(bs: list[list[dict]], who: dict[int, list[dict]], subject: int | None) -> None:
-    """Within each burst, how well each frame shows the runner: `_face` (the runner's face), `_pre` (0-1)."""
+def rank(bs: list[list[dict]], who: dict[int, list[dict]], subject: dict[int, float]) -> None:
+    """Within each burst, how well each frame shows the runner: `_face` (the subject's, else the largest), `_pre` (0-1)."""
     for b in bs:
         for r in b:
             fs = [f for f in who.get(r["photo_id"], []) if f["sharp"] is not None]
-            mine = [f for f in fs if subject and f["person_id"] == subject]
+            mine = [f for f in fs if f["id"] in subject]
             r["_face"] = max(mine or fs, key=lambda f: f["px"], default=None)
             r["_subject_face"] = bool(mine)
+            r["_face_ids"] = [f["id"] for f in who.get(r["photo_id"], [])]
         acts = [r["_face"]["sharp"] for r in b if r["_face"] and r["_face"]["px"] >= 24]
         top = max(acts) if acts else 0
         sizes = [r["_face"]["px"] for r in b if r["_face"]]
@@ -221,7 +268,7 @@ def measure(ctx: Ctx, p: dict, rows: list[dict], who: dict[int, list[dict]] | No
     """Adds `blur`, `ok`, `s`, `cand` and the burst to each row; the same keys party.measure gives, judged per burst."""
     who = who if who is not None else faces.in_photos(ctx, [r["photo_id"] for r in rows])
     bs = bursts(rows)
-    rank(bs, who, p["spec"].get("subject"))
+    rank(bs, who, subject_faces(ctx, p["spec"], [r["photo_id"] for r in rows]))
     for i, b in enumerate(bs):
         for r in b:
             lk = r.get("look") if current(r.get("look")) else None
@@ -353,7 +400,7 @@ def plan(p: dict, bs: list[list[dict]], race: list[int], redo: bool) -> list[int
     spec = p["spec"]
     subj = subject_bursts(p, bs)
     subj_races = {race[i] for i in subj}
-    looking = bool(spec.get("subject") or spec.get("refs"))
+    looking = bool(spec.get("subject") or spec.get("refs"))  # the user said who: a reading made before that asks again
 
     def stale(i: int) -> bool:  # not read the current way, or read before the user said who the subject is
         return any(not current(r.get("look")) or (looking and r["look"].get("subject") == "unknown") for r in bs[i])
@@ -384,7 +431,7 @@ def judge(ctx: Ctx, pid: int, progress=lambda done, total, msg: None, cancelled=
     rows = _rows(ctx, pid)
     who = faces.in_photos(ctx, [r["photo_id"] for r in rows])
     bs = bursts(rows)
-    rank(bs, who, p["spec"].get("subject"))
+    rank(bs, who, subject_faces(ctx, p["spec"], [r["photo_id"] for r in rows]))
     race = race_of(rows, p["segments"] or [], bs)
     todo = plan(p, bs, race, redo)
     ref = reference(ctx, p["spec"])
@@ -536,5 +583,14 @@ def burst_state(ctx: Ctx, p: dict, rows: list[dict], bs: list[list[dict]], share
     if s:
         pe = next((x for x in faces.people(ctx) if x["id"] == s["id"]), None)
         face = pe["cover_face"] if pe else None
-    return {"bursts": out, "subject": {**s, "face": face} if s else None, "refs": p["spec"].get("refs") or [],
+    found = subject_faces(ctx, p["spec"], [r["photo_id"] for r in rows])
+    where = {fid: r["photo_id"] for r in rows for fid in r.get("_face_ids", [])}
+    refs = []
+    for ref in p["spec"].get("refs") or []:
+        f = resolve(ctx, ref)
+        refs.append({**ref, "face_id": f["id"] if f else None, "known": bool(f and f["emb"] is not None)})
+    doubt = sorted(((fid, sim) for fid, sim in found.items() if sim < 1.0), key=lambda t: t[1])[:30]  # the least sure first
+    return {"bursts": out, "subject": {**s, "face": face} if s else None, "refs": refs, "who": subject_name(ctx, p["spec"]),
+            "found": {"faces": len(found), "photos": len({where.get(fid) for fid in found} - {None}), "bursts": len(subj)},
+            "review": [{"face_id": fid, "sim": sim} for fid, sim in doubt], "nots": len(p["spec"].get("nots") or []),
             "median_burst": float(np.median([len(b) for b in bs])) if bs else 0}  # fmt: skip

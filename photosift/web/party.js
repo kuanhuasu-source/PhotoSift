@@ -342,12 +342,44 @@ function Burst({ x, b, call, onClose, onRef }) {
   <//>`;
 }
 
+// Picking the subject: a frame from each burst, race by race; click on them in the large picture.
+function RefPicker({ x, who, onClose, onAdd }) {
+  const sx = x.sport;
+  const mine = sx.bursts.filter((b) => b.subject);
+  const [k, setK] = useState(mine.length ? mine[0].part : Math.max(x.segments.length - 1, 0));
+  const [at, setAt] = useState(null);
+  const [boxes, setBoxes] = useState([]);
+  useEffect(() => { setBoxes([]); if (at) api(`/photos/${at}/faces`).then(setBoxes).catch(() => setBoxes([])); }, [at]);
+  const bs = sx.bursts.filter((b) => b.part === k);
+  const add = (px, py) => onAdd({ photo_id: at, x: px, y: py });
+  const click = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    add((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  };
+  const refs = sx.refs.filter((r) => r.photo_id === at);
+  return html`<${Dialog} wide title=${`挑${who}的照片`} sub=${`選一場，點一串打開大圖，再點${who}的臉（有框的是找到的臉）或身上。點 3 到 5 張不同場、不同角度的。`} onClose=${onClose}
+    footer=${html`<span class="small muted grow">已經點了 ${sx.refs.length} 張</span><button class="btn primary" onClick=${onClose}>完成</button>`}>
+    <div class="seg" style="margin-bottom:8px;flex-wrap:wrap">${x.segments.map((s, j) => html`<button key=${j} class=${j === k ? 'on' : ''} onClick=${() => { setK(j); setAt(null); }}>${s.title}</button>`)}</div>
+    <div class="ptiles burststrip pickgrid">${bs.map((b) => html`<div key=${b.k} class="ptile on ${b.frames.includes(at) ? 'cur' : ''}" title=${`${b.n} 張`}>
+      <img loading="lazy" src=${thumb(b.shown)} alt="" onClick=${() => setAt(b.shown)} />
+      ${b.subject && html`<span class="mine">★</span>`}</div>`)}</div>
+    ${at && html`<div class="burstwrap pickbig"><div class="burstbig marking" onClick=${click}>
+      <img src=${`/api/preview/${at}?px=1600`} alt="" />
+      ${boxes.map((f) => html`<span key=${f.id} class="facebox ${f.known ? '' : 'small'}" title=${f.known ? `點這張臉當成${who}` : '這張臉太小，認不出是誰'}
+        style=${`left:${f.x * 100}%;top:${f.y * 100}%;width:${f.w * 100}%;height:${f.h * 100}%`}
+        onClick=${(e) => { e.stopPropagation(); add(f.x + f.w / 2, f.y + f.h / 2); }}></span>`)}
+      ${refs.map((r, i) => html`<span key=${i} class="refdot" style=${`left:${r.x * 100}%;top:${r.y * 100}%`}></span>`)}
+    </div></div>`}
+    ${!at && html`<p class="small muted">點上面的一串。</p>`}
+  <//>`;
+}
+
 function Race({ x, setX, load, base, onDeleted }) {
   const { status, startJob, go } = useApp();
   const [open, setOpen] = useState(null);
   const [zip, setZip] = useState(false);
   const [est, setEst] = useState(null);
-  const [names, setNames] = useState({});
+  const [picking, setPicking] = useState(false);
   const [pickFolder, folderDlg] = usePickFolder();
   useEffect(() => { if (x.shared) api(base + '/estimate').then(setEst).catch(() => setEst(null)); }, [x.shared, x.spec.px, x.spec.quality]);
   const local = status ? status.local : {};
@@ -355,22 +387,18 @@ function Race({ x, setX, load, base, onDeleted }) {
   const sx = x.sport;
   const call = (path, body, method) => api(base + path, { method: method || 'POST', body: body || {} }).then((r) => { setX(r); return r; }).catch(fail);
   const spec = (patch) => call('', { spec: patch }, 'PUT');
-  const subject = sx.subject;
-  const who = subject ? (subject.name || '主角') : '主角';
-  const people = x.people.filter((pe) => !pe.hidden).slice(0, 16);
+  const who = sx.who;
   const pending = x.retouch.pending.length;
   const scanned = x.faces.scanned === x.faces.total && x.faces.total > 0;
   const subjBursts = sx.bursts.filter((b) => b.subject);
   const unread = sx.bursts.filter((b) => !b.read && !b.dropped);
   const decide = (action) => call('/retouch/decide', { action }).then((r) => r && toast(action === 'accept' ? `套用了 ${r.done} 張的後製。原始檔沒有變動。` : '已略過這些提案。'));
   const rename = (k, title) => title.trim() && call(`/parts/${k}`, { title }, 'PUT');
-  const addRef = (r) => spec({ refs: [...sx.refs, r] }).then((y) => y && toast(`標好了。按「評估並挑選」時，地端模型會看著這${sx.refs.length + 1 > 1 ? '幾' : ''}張認${who}。`));
-  const dropRef = (i) => spec({ refs: sx.refs.filter((_, j) => j !== i) });
-  const setName = async (pe) => {
-    const v = (names[pe.id] ?? pe.name).trim();
-    if (v === pe.name) return;
-    try { await api('/people/' + pe.id, { method: 'PUT', body: { name: v } }); load(); } catch (e) { fail(e); }
-  };
+  const plain = (r) => ({ photo_id: r.photo_id, x: r.x, y: r.y });
+  const addRef = (r) => (sx.refs.some((q) => q.photo_id === r.photo_id && Math.abs(q.x - r.x) < 0.03 && Math.abs(q.y - r.y) < 0.03)
+    ? toast('這裡已經點過了。') : spec({ refs: [...sx.refs.map(plain), r] }).then((y) => y && toast(y.sport.refs[y.sport.refs.length - 1].face_id
+    ? `標好了：認出${who}的臉 ${y.sport.found.faces} 張。` : `標好了。這裡沒有找到夠大的臉，評估時會給地端模型看${who}的衣服和身形。`)));
+  const dropRef = (i) => spec({ refs: sx.refs.filter((_, j) => j !== i).map(plain) });
   const pack = async () => {
     const dest = await pickFolder('照片要放在哪裡？', '放在這裡');
     if (dest) startJob(base + '/package', { dest, zip });
@@ -387,25 +415,23 @@ function Race({ x, setX, load, base, onDeleted }) {
 
     <${Step} ix="1" kind="local" done=${scanned} title="找人臉、分串分場" hint=${html`依拍攝時間（含相機記錄的幾分之一秒）把連拍切成一串一串，停了幾分鐘的地方切成不同場；同時在這台電腦上找出照片裡的臉並分組，下一步才能指定主角。
       一千張大約幾分鐘，照片不會離開這台電腦。`}
-      action=${html`<button class="btn local" onClick=${() => startJob(base + '/prepare', { faces: true, look: false })}>${scanned ? '補做新的照片' : '開始'}</button>`}>
+      action=${html`<button class="btn local" onClick=${() => startJob(base + '/prepare', { faces: true, look: false })}>${scanned ? '重新分組' : '開始'}</button>`}>
       <div class="row wrap small muted"><span>人臉：${x.faces.scanned} / ${x.faces.total} 張已找${x.faces.ready ? '' : '（第一次會下載約 39 MB 的人臉模型）'}</span>
         <span>${sx.bursts.length} 串・${x.segments.length} 場</span></div>
     <//>
 
-    <${Step} ix="2" done=${!!subject || sx.refs.length > 0} title=${`主角：${subject ? who : '還沒指定'}`} hint=${html`點「設為主角」指定照片是為誰拍的。比賽時臉常被擋住、轉開或太小，所以也可以在第 3 步打開任一串，在大圖上點${who}，多標幾張（尤其是背號、衣服看得清楚的），地端模型會照著認。`}>
-      ${subject && html`<div class="row wrap"><img class="subjface" src=${`/api/faces/${subject.face}.jpg`} alt="" /><b>${who}</b>
-        <a class="small" onClick=${() => spec({ subject: null })}>換人</a></div>`}
-      ${!subject && html`
-        ${!people.length && html`<p class="small muted">${scanned ? '沒有找到出現兩次以上的臉。可以改用在照片上點主角。' : '先做第 1 步。'}</p>`}
-        <div class="people">${people.map((pe) => html`<div class="person" key=${pe.id}>
-          <img src=${`/api/faces/${pe.cover_face}.jpg`} alt="" />
-          <input type="text" placeholder="名字" value=${names[pe.id] ?? pe.name} onInput=${(e) => setNames({ ...names, [pe.id]: e.target.value })}
-            onBlur=${() => setName(pe)} onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()} />
-          <span class="small muted">在 ${pe.photos} 張裡</span>
-          <button class="btn small local" onClick=${() => spec({ subject: pe.id })}>設為主角</button></div>`)}</div>`}
-      ${sx.refs.length > 0 && html`<div class="row wrap">${sx.refs.map((r, i) => html`<div class="refthumb" key=${i}>
-        <img src=${thumb(r.photo_id)} alt="" /><span class="refdot" style=${`left:${r.x * 100}%;top:${r.y * 100}%`}></span>
-        <a class="x" title="拿掉" onClick=${() => dropRef(i)}>×</a></div>`)}<span class="small muted">你在照片上標的${who}</span></div>`}
+    <${Step} ix="2" done=${sx.refs.length > 0} title=${`主角：${who}`} hint=${html`挑幾張${who}清楚的照片，在照片上點他（點臉或身上都可以）。程式拿你點到的臉當成${who}的樣子，只有跟這幾張臉夠像的才算是${who}，不會沿用其他聚會取的名字，也不靠自動分好的人臉組。
+      最好點 3 到 5 張不同場、不同角度的；背號或衣服清楚的也有用，地端模型評估時會一起看。`}
+      action=${html`<button class="btn local" onClick=${() => setPicking(true)}>挑${who}的照片</button>`}>
+      <div class="row wrap top gap-l"><div class="field" style="width:160px"><span>怎麼稱呼</span><input type="text" value=${sp.who} placeholder="主角" onChange=${(e) => spec({ who: e.target.value })} /></div>
+        ${!scanned && html`<p class="small muted grow" style="align-self:flex-end">先做第 1 步找人臉，點到的臉才認得出來。</p>`}</div>
+      ${sx.refs.length > 0 && html`<div class="row wrap">${sx.refs.map((r, i) => html`<div class="refthumb ${r.face_id ? 'face' : ''}" key=${i} title=${r.known ? '' : '這裡沒有找到夠大的臉，只會給地端模型看衣服和身形'}>
+          ${r.face_id ? html`<img src=${`/api/faces/${r.face_id}.jpg`} alt="" />` : html`<img src=${thumb(r.photo_id)} alt="" /><span class="refdot" style=${`left:${r.x * 100}%;top:${r.y * 100}%`}></span>`}
+          <a class="x" title="拿掉" onClick=${() => dropRef(i)}>×</a></div>`)}</div>
+        <p class="small">認出${who}的臉 ${sx.found.faces} 張，在 ${sx.found.photos} 張照片、${sx.found.bursts} 串連拍裡${sx.nots ? `（你排除了 ${sx.nots} 張臉）` : ''}。臉被擋住、轉開或太小的，評估時由地端模型對照${who}的樣子再找一次。</p>`}
+      ${sx.review.length > 0 && html`<p class="small muted">下面是最沒把握的幾張，不是${who}的按「不是」，程式會把像這張的臉也排除。</p>
+        <div class="facegrid">${sx.review.map((f) => html`<div key=${f.face_id} class="face"><img src=${`/api/faces/${f.face_id}.jpg`} alt="" title=${`相似度 ${f.sim}`} />
+          <button class="btn small" onClick=${() => spec({ nots: [...sp.nots, f.face_id] })}>不是</button></div>`)}</div>`}
     <//>
 
     <${Step} ix="3" kind="local" done=${x.shared > 0 && !unread.length} title=${`挑照片：${x.shared} 張`} hint=${html`地端模型每串看一次：一張全景、最好的 ${3} 張各放大到跑者、加上${who}的樣子，判斷哪張最清楚、動作最好、${who}在不在裡面。追焦時背景的流線不算模糊。
@@ -452,5 +478,6 @@ function Race({ x, setX, load, base, onDeleted }) {
         ${p.exists && html`<a onClick=${() => api(base + '/reveal', { body: { at: p.at } }).catch(fail)}>打開資料夾</a>`}</div>`)}</div>`}
     <//>
     ${open && html`<${Burst} x=${x} b=${sx.bursts[open.k]} call=${call} onClose=${() => setOpen(null)} onRef=${addRef} />`}
+    ${picking && html`<${RefPicker} x=${x} who=${who} onClose=${() => setPicking(false)} onAdd=${addRef} />`}
     ${folderDlg}`;
 }

@@ -46,6 +46,8 @@ DEFAULT_SPEC = {
     "others": 3,          # sport: the best bursts kept from each race besides the subject's
     "subject": None,      # sport: the person the photos are for
     "refs": [],           # sport: points the user clicked on the subject, {photo_id, x, y} in 0-1
+    "who": "",            # sport: what to call the subject (弟弟); empty: 主角
+    "nots": [],           # sport: faces the user said are not the subject
 }
 SPORT_DEFAULTS = {"kind": "sport", "px": 0, "quality": 95, "exif": "camera"}  # kept or shown as work: full size, the camera's record
 TONES = {"輕鬆": "輕鬆、口語，像在群組裡跟朋友聊天", "溫馨": "溫暖、真誠，帶一點感謝", "正式": "得體、簡潔，適合社團或公司活動"}
@@ -97,6 +99,8 @@ def clean_spec(s: dict) -> dict:
         "others": num("others", 0, 20),
         "subject": subject,
         "refs": refs[-12:],
+        "who": " ".join(str(s.get("who") or "").split())[:12],
+        "nots": [int(v) for v in (s.get("nots") or []) if str(v).isdigit()][-300:],
     }
 
 

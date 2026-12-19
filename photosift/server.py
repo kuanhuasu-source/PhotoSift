@@ -1337,6 +1337,11 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             raise HTTPException(400, "不支援的動作")
         return _party(gid)
 
+    @app.get("/api/photos/{photo_id}/faces")
+    def faces_in_photo(photo_id: int):
+        """Where the faces are in a photo, 0-1 of its width and height, for clicking on someone."""
+        return [{k: f[k] for k in ("id", "x", "y", "w", "h", "px", "known")} for f in faces.in_photos(ctx, [photo_id]).get(photo_id, [])]
+
     @app.get("/api/faces/{face_id}.jpg")
     def face_crop(face_id: int):
         try:

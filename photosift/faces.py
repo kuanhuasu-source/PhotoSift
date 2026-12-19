@@ -5,10 +5,13 @@ turns each face into 128 numbers that are close for the same person (Apache 2.0,
 They are downloaded once, checked against a fixed checksum, and kept in the data folder.
 Faces, their numbers and the names the user gives never leave the computer.
 
-Grouping is cautious. A face joins a named person only when it is clearly close to that person.
-The faces left over are grouped among themselves, and a group needs two faces to become a
-person. What the user says always stands: a face they moved stays put, and a face they said
-is not someone is never put back.
+Grouping is cautious. Names are shared across the library, so a face joins a named person only
+when it is close to their average face *and* to one of the faces the user confirmed as them, and
+clearly closer to them than to anyone else: otherwise a stranger at another event is given the
+name of a friend from the last one. The faces left over are grouped among themselves; only large
+faces start a group and a group stays close to the face that started it, because small or blurred
+faces all look alike to the model and would chain a whole crowd into one person. What the user
+says always stands: a face they moved stays put, and a face they said is not someone is never put back.
 """
 
 from __future__ import annotations
@@ -36,6 +39,12 @@ MIN_SCORE = 0.8          # YuNet's confidence
 MIN_ID_PX = 40           # narrower than this on the preview, a face counts as someone but not as anyone in particular
 JOIN = 0.42              # cosine to a known person's average face for a new face to join them
 GROUP = 0.40             # cosine to a forming group's average; OpenCV gives 0.363 for one pair of faces
+KNOWN_PAIR = 0.50        # and to at least one face the user confirmed as that person
+MARGIN = 0.05            # and this much closer to them than to the next named person
+SEED = 0.35              # a face joins a group only if it is also this close to the face that started it
+MERGE = 0.50             # two groups' averages this close: the same person (averages look alike more easily)
+GROUP_PX = 64            # faces narrower than this do not start groups; they join one only when clearly close
+SMALL_JOIN = 0.50
 CROP = 160
 _lock = threading.Lock()
 _engines: dict = {}
@@ -178,18 +187,21 @@ def _unit(v: np.ndarray) -> np.ndarray:
 
 
 def _group(mat: np.ndarray, order: list[int]) -> list[list[int]]:
-    """Greedy grouping by average face, one refinement pass, then groups whose averages are close are merged."""
+    """Greedy grouping by average face, kept near each group's first face, one refinement pass, then close groups merged."""
     cents: list[np.ndarray] = []
+    seeds: list[np.ndarray] = []
     members: list[list[int]] = []
     for i in order:
         if cents:
             sims = np.stack(cents) @ mat[i]
+            sims[(np.stack(seeds) @ mat[i]) < SEED] = -1  # no drifting away from who the group is
             j = int(sims.argmax())
             if sims[j] >= GROUP:
                 members[j].append(i)
                 cents[j] = _unit(mat[members[j]].mean(0))
                 continue
         cents.append(mat[i].copy())
+        seeds.append(mat[i].copy())
         members.append([i])
     if len(cents) > 1:  # each face to the group it is now closest to
         c = np.stack(cents)
@@ -204,7 +216,7 @@ def _group(mat: np.ndarray, order: list[int]) -> list[list[int]]:
         sim = c @ c.T
         np.fill_diagonal(sim, -1)
         a, b = np.unravel_index(int(sim.argmax()), sim.shape)
-        if sim[a, b] >= GROUP:
+        if sim[a, b] >= MERGE:
             members[a] += members[b]
             cents[a] = _unit(mat[members[a]].mean(0))
             del members[b], cents[b]
@@ -215,13 +227,14 @@ def _group(mat: np.ndarray, order: list[int]) -> list[list[int]]:
 def cluster(ctx: Ctx, photo_ids: list[int]) -> dict:
     """Sorts out who is who among the faces in these photos, keeping every decision the user has made."""
     ids = ",".join(str(int(p)) for p in photo_ids) or "NULL"
-    with ctx.db.tx() as c:  # forget the program's own guesses in scope; keep the user's, and the ones to named people
-        c.execute(f"UPDATE faces SET person_id=NULL WHERE photo_id IN ({ids}) AND by_user=0 AND person_id IN (SELECT id FROM people WHERE name='')")
+    with ctx.db.tx() as c:  # forget the program's own guesses in scope, named or not; keep every face the user placed
+        c.execute(f"UPDATE faces SET person_id=NULL WHERE photo_id IN ({ids}) AND by_user=0")
         c.execute("DELETE FROM people WHERE name='' AND id NOT IN (SELECT person_id FROM faces WHERE person_id IS NOT NULL)")
-    known = {}
-    for r in ctx.db.all("SELECT person_id, emb FROM faces WHERE person_id IS NOT NULL AND emb IS NOT NULL"):
+    known: dict[int, list[np.ndarray]] = {}  # what each named person looks like: the faces the user confirmed
+    for r in ctx.db.all("SELECT f.person_id, f.emb FROM faces f JOIN people p ON p.id=f.person_id WHERE f.by_user=1 AND f.emb IS NOT NULL AND p.name<>''"):
         known.setdefault(r["person_id"], []).append(_vec(r["emb"]))
-    cents = {k: _unit(np.mean(v, 0)) for k, v in known.items()}
+    names = list(known)
+    cents = np.stack([_unit(np.mean(known[k], 0)) for k in names]) if names else None
     loose = ctx.db.all(f"SELECT id, emb, not_people, px, score FROM faces WHERE photo_id IN ({ids}) AND person_id IS NULL AND emb IS NOT NULL")
     joined = 0
     rest = []
@@ -229,30 +242,45 @@ def cluster(ctx: Ctx, photo_ids: list[int]) -> dict:
         for r in loose:
             v = _vec(r["emb"])
             no = set(json.loads(r["not_people"] or "[]"))
-            best, sim = None, JOIN
-            for k, cv in cents.items():
-                s = float(cv @ v)
-                if k not in no and s >= sim:
-                    best, sim = k, s
+            best = None
+            if cents is not None:
+                sims = cents @ v
+                for j in np.argsort(-sims):
+                    k = names[int(j)]
+                    if k in no:
+                        continue
+                    second = max((float(sims[t]) for t in range(len(names)) if t != j), default=-1.0)
+                    if sims[j] >= JOIN and sims[j] - second >= MARGIN and float(np.max(np.stack(known[k]) @ v)) >= KNOWN_PAIR:
+                        best = k
+                    break
             if best is not None:
                 c.execute("UPDATE faces SET person_id=? WHERE id=?", (best, r["id"]))
                 joined += 1
             else:
                 rest.append(r)
     made = 0
-    if rest:
-        mat = np.stack([_vec(r["emb"]) for r in rest])
-        order = sorted(range(len(rest)), key=lambda i: -(rest[i]["px"] * rest[i]["score"]))  # clear, large faces seed the groups
+    big = [r for r in rest if (r["px"] or 0) >= GROUP_PX]
+    small = [r for r in rest if (r["px"] or 0) < GROUP_PX]
+    if big:
+        mat = np.stack([_vec(r["emb"]) for r in big])
+        order = sorted(range(len(big)), key=lambda i: -(big[i]["px"] * big[i]["score"]))  # clear, large faces seed the groups
+        groups = [g for g in _group(mat, order) if len(g) >= 2]
+        cg = np.stack([_unit(mat[g].mean(0)) for g in groups]) if groups else None
+        extra: list[list[dict]] = [[] for _ in groups]
+        for r in small if cg is not None else []:  # a small face joins a group only when clearly that person
+            sims = cg @ _vec(r["emb"])
+            j = int(sims.argmax())
+            second = float(np.partition(sims, -2)[-2]) if len(sims) > 1 else -1.0
+            if sims[j] >= SMALL_JOIN and sims[j] - second >= MARGIN:
+                extra[j].append(r)
         with ctx.db.tx() as c:
-            for group in _group(mat, order):
+            for group, more in zip(groups, extra):
                 if len(group) < 2:
                     continue
                 pid = c.execute("INSERT INTO people(name, created_at) VALUES ('', ?)", (time.time(),)).lastrowid
                 made += 1
-                for i in group:
-                    no = set(json.loads(rest[i]["not_people"] or "[]"))
-                    if pid not in no:
-                        c.execute("UPDATE faces SET person_id=? WHERE id=?", (pid, rest[i]["id"]))
+                for r in [big[i] for i in group] + more:
+                    c.execute("UPDATE faces SET person_id=? WHERE id=?", (pid, r["id"]))
     return {"joined": joined, "new_people": made, "faces": len(loose)}
 
 
@@ -335,7 +363,7 @@ def in_photos(ctx: Ctx, photo_ids: list[int]) -> dict[int, list[dict]]:
 
 def crop(ctx: Ctx, face_id: int) -> bytes:
     """A square around the face, for putting names to faces. Cut from the preview and kept."""
-    path = ctx.home / "faces" / f"{face_id % 256:02x}" / f"{face_id}.jpg"
+    path = ctx.home / "faces" / f"{face_id % 256:02x}" / f"{face_id}_2.jpg"
     if path.exists():
         return path.read_bytes()
     r = ctx.db.one("SELECT photo_id, x, y, w, h FROM faces WHERE id=?", (face_id,))
@@ -343,8 +371,10 @@ def crop(ctx: Ctx, face_id: int) -> bytes:
         raise KeyError(face_id)
     im, _ = imaging.load_image(ctx.preview(r["photo_id"], PREVIEW))
     W, H = im.size
-    cx, cy, side = (r["x"] + r["w"] / 2) * W, (r["y"] + r["h"] / 2) * H, max(r["w"] * W, r["h"] * H) * 1.6
-    box = (round(cx - side / 2), round(cy - side / 2), round(cx + side / 2), round(cy + side / 2))
+    cx, cy = (r["x"] + r["w"] / 2) * W, (r["y"] + r["h"] / 2) * H
+    side = min(max(r["w"] * W, r["h"] * H) * 1.6, W, H)
+    left, top = min(max(cx - side / 2, 0), W - side), min(max(cy - side / 2, 0), H - side)  # a face at the edge: shifted in, no black band
+    box = (round(left), round(top), round(left + side), round(top + side))
     tile = im.crop(box).resize((CROP, CROP), Image.Resampling.LANCZOS)
     data = imaging.jpeg_bytes(tile, 85)
     path.parent.mkdir(parents=True, exist_ok=True)
