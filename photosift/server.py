@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (bench, book, cloud, config, contest, editing, exhibition, export, faces, gear, grouping, imaging, local_vlm, masters, mentor, notebook, party, pipeline, places, retouch,
-               retouch_batch, retouch_seminar, seminar, shootplan, submission, sun, taste, taxonomy, tone, wizard)  # fmt: skip
+               retouch_batch, retouch_seminar, seminar, shootplan, sport, submission, sun, taste, taxonomy, tone, wizard)  # fmt: skip
 from .cloud import CloudError
 from .context import Ctx
 from .db import photo_dict
@@ -345,6 +345,11 @@ class PersonIn(BaseModel):
 
 class PartyDecideIn(BaseModel):
     action: str            # accept | reject
+
+
+class BurstIn(BaseModel):
+    photo_id: int
+    action: str            # pick: this frame instead | none: nothing from this burst | reset: the program's choice
 
 
 class AdoptIn(BaseModel):
@@ -1320,6 +1325,18 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
             raise HTTPException(404, "沒有這一段")
         return _party(gid)
 
+    @app.post("/api/parties/{gid}/bursts")
+    def party_burst(gid: int, body: BurstIn):
+        """A race day: which frame of a burst is kept, or none of it."""
+        _party(gid)
+        try:
+            sport.pick(ctx, gid, body.photo_id, body.action)
+        except KeyError:
+            raise HTTPException(404, "這張不在這個照片集裡")
+        except ValueError:
+            raise HTTPException(400, "不支援的動作")
+        return _party(gid)
+
     @app.get("/api/faces/{face_id}.jpg")
     def face_crop(face_id: int):
         try:
@@ -1361,14 +1378,15 @@ def create_app(ctx: Ctx | None = None) -> FastAPI:
     @app.post("/api/parties/{gid}/retouch")
     def party_retouch(gid: int):
         """Gentle edits proposed by the on-device model for the photos to be shared. Nothing is applied."""
-        _party(gid)
+        st = _party(gid)
         ids = party.chosen_ids(ctx, gid)
+        race = st["kind"] == "sport"
 
         def run(job):
             job.stage = "地端模型後製"
-            return retouch_batch.run(ctx, job, 0, "all", False, 1, ids=ids, note=party.GENTLE)
+            return retouch_batch.run(ctx, job, 0, "all", False, 1, ids=ids, note=sport.GENTLE if race else party.GENTLE)
 
-        return jobs.submit("retouch_batch", "聚會照片後製", run).to_dict()
+        return jobs.submit("retouch_batch", "比賽照片後製" if race else "聚會照片後製", run).to_dict()
 
     @app.post("/api/parties/{gid}/retouch/decide")
     def party_retouch_decide(gid: int, body: PartyDecideIn):

@@ -368,6 +368,7 @@ MIGRATIONS = {
     "contests": {"submission": "TEXT"},           # json: packaging settings and a log of packages built
     "exhibition_works": {"layout": "TEXT"},       # photobook: fit | full | spread; NULL lets the page decide
     "cloud_calls": {"photos": "INTEGER NOT NULL DEFAULT 0"},  # photos shown, counting each tile of a contact sheet
+    "party_photos": {"ts": "REAL"},               # capture time with the camera's fraction of a second (race days, sport.py)
 }
 
 

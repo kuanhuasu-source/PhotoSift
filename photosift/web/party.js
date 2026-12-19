@@ -7,13 +7,15 @@ const mb = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixe
 const when = (ts) => new Date(ts * 1000).toLocaleString('zh-TW', { hour12: false }).slice(0, -3);
 const day = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString('zh-TW') : '');
 const KIND = { group: '合照', people: '人物', candid: '抓拍', food: '食物', venue: '場地', detail: '細節', other: '其他' };
-const SIZE_NOTE = { 1600: '最省空間，手機看剛好', 2048: '手機和筆電都清楚，建議', 2560: '大螢幕全螢幕看也清楚', 3072: '要留著印小張照片' };
+const SIZE_NOTE = { 0: '原尺寸，自己留存或當作品', 1600: '最省空間，手機看剛好', 2048: '手機和筆電都清楚，建議', 2560: '大螢幕全螢幕看也清楚', 3072: '要留著印小張照片' };
 
 function Create({ onClose, onSaved }) {
   const [events, setEvents] = useState(null);
   const [sel, setSel] = useState([]);
   const [name, setName] = useState('');
   const [count, setCount] = useState(40);
+  const [kind, setKind] = useState('party');
+  const [others, setOthers] = useState(3);
   const [busy, setBusy] = useState(false);
   useEffect(() => { api('/events').then(setEvents).catch(fail); }, []);
   const toggle = (e) => {
@@ -23,7 +25,8 @@ function Create({ onClose, onSaved }) {
   };
   const save = async () => {
     setBusy(true);
-    try { onSaved(await api('/parties', { body: { name, events: sel, spec: { count } } })); } catch (e) { fail(e); setBusy(false); }
+    const spec = kind === 'sport' ? { kind, others } : { count };
+    try { onSaved(await api('/parties', { body: { name, events: sel, spec } })); } catch (e) { fail(e); setBusy(false); }
   };
   const photos = (events || []).filter((e) => sel.includes(e.id)).reduce((a, e) => a + (e.count || 0), 0);
   return html`<${Dialog} wide title="新增聚會照片集" sub="選這場聚會的照片在哪個活動裡。活動是相片庫依拍攝時間和地點自動切出來的；一場聚會被切成兩段的話，兩個都勾。" onClose=${onClose}
@@ -31,9 +34,14 @@ function Create({ onClose, onSaved }) {
       <button class="btn" onClick=${onClose}>取消</button>
       <button class="btn primary" disabled=${busy || !sel.length} onClick=${save}>建立</button>`}>
     <div class="row wrap top gap-l" style="margin-bottom:12px">
-      <div class="field grow"><span>名稱</span><input type="text" value=${name} placeholder="阿明的生日聚會" onInput=${(e) => setName(e.target.value)} /></div>
-      <div class="field" style="width:140px"><span>要分享幾張</span><input type="number" min="1" value=${count} onChange=${(e) => setCount(+e.target.value)} /></div>
+      <div class="field"><span>類型</span><div class="seg">
+        <button class=${kind === 'party' ? 'on' : ''} onClick=${() => setKind('party')}>聚會</button>
+        <button class=${kind === 'sport' ? 'on' : ''} onClick=${() => setKind('sport')}>運動比賽</button></div></div>
+      <div class="field grow"><span>名稱</span><input type="text" value=${name} placeholder=${kind === 'sport' ? '校慶大隊接力' : '阿明的生日聚會'} onInput=${(e) => setName(e.target.value)} /></div>
+      ${kind === 'party' ? html`<div class="field" style="width:140px"><span>要分享幾張</span><input type="number" min="1" value=${count} onChange=${(e) => setCount(+e.target.value)} /></div>`
+        : html`<div class="field" style="width:170px"><span>其他場各留幾串</span><input type="number" min="0" max="20" value=${others} onChange=${(e) => setOthers(+e.target.value)} /></div>`}
     </div>
+    ${kind === 'sport' && html`<p class="small muted">運動比賽：高速連拍會依拍攝時間切成一串一串，每串挑一張；主角（例如弟弟）有出現的每一串都留，其他場只留最好的幾串。輸出原尺寸、保留相機資訊，只移除 GPS。</p>`}
     ${!events && html`<div class="row muted"><span class="spin"></span> 讀取中…</div>`}
     ${events && !events.length && html`<p class="muted">相片庫還沒有活動。先到「圖庫」加入資料夾並分析。</p>`}
     <div class="outings">${(events || []).slice(0, 60).map((e) => html`<div key=${e.id} class="outing ${sel.includes(e.id) ? 'picked' : ''}" onClick=${() => toggle(e)}>
@@ -53,14 +61,15 @@ export function Parties({ id }) {
   return html`<div class="page">
     <div class="page-head"><div class="grow"><h1>聚會分享</h1>
       <span class="sub">聚會的照片要問的不是拍得好不好，而是照片裡的人想不想收到：眼睛張開、表情自然、每段時間都有、每個來的人都有幾張好的。
-        地端模型看照片、在這台電腦上認人臉；外部模型只會收到文字，用來寫群組訊息。</span></div>
+        地端模型看照片、在這台電腦上認人臉；外部模型只會收到文字，用來寫群組訊息。運動比賽的高速連拍也在這裡：選「運動比賽」，每串挑一張、主角優先。</span></div>
       <button class="btn primary" onClick=${() => setCreating(true)}>新增聚會照片集</button></div>
     ${status && !status.analysed && html`<div class="empty"><p>先到「圖庫」加入資料夾並分析。</p></div>`}
     ${list && !list.length && html`<div class="empty"><p>還沒有聚會照片集。按「新增聚會照片集」，選這場聚會所在的活動。</p></div>`}
     <div class="outings">${(list || []).map((x) => html`<div class="outing" key=${x.id} onClick=${() => go('party', x.id)}>
       ${x.cover_id ? html`<img loading="lazy" src=${thumb(x.cover_id)} alt="" />` : html`<div class="noimg"></div>`}
-      <div class="stack gap-s grow"><b class="ellipsis">${x.name}</b><span class="small muted">${x.photos} 張候選</span>
-        <span class="small ${x.chosen === x.count ? '' : 'faint'}">選了 ${x.chosen} / ${x.count} 張</span></div></div>`)}</div>
+      <div class="stack gap-s grow"><b class="ellipsis">${x.kind === 'sport' ? html`<span class="chip local">運動</span> ` : ''}${x.name}</b><span class="small muted">${x.photos} 張候選</span>
+        ${x.kind === 'sport' ? html`<span class="small">選了 ${x.chosen} 張</span>`
+          : html`<span class="small ${x.chosen === x.count ? '' : 'faint'}">選了 ${x.chosen} / ${x.count} 張</span>`}</div></div>`)}</div>
     ${creating && html`<${Create} onClose=${() => setCreating(false)} onSaved=${(x) => { setCreating(false); go('party', x.id); }} />`}
   </div>`;
 }
@@ -187,6 +196,7 @@ function Party({ id, onDeleted }) {
   useEffect(() => { load(); }, [id, jobTick]);
   useEffect(() => { if (x && x.shared) api(base + '/estimate').then(setEst).catch(() => setEst(null)); }, [x && x.shared, x && x.spec.px, x && x.spec.quality, x && x.spec.cap_mb]);
   if (!x) return html`<div></div>`;
+  if (x.kind === 'sport') return html`<${Race} x=${x} setX=${setX} load=${load} base=${base} onDeleted=${onDeleted} />`;
   const cloud = status ? status.cloud : {};
   const local = status ? status.local : {};
   const sp = x.spec;
@@ -283,5 +293,164 @@ function Party({ id, onDeleted }) {
         ${p.exists && html`<a onClick=${() => api(base + '/reveal', { body: { at: p.at } }).catch(fail)}>打開資料夾</a>`}</div>`)}</div>`}
     <//>
     ${view && html`<${PhotoViewer} ids=${view.ids} index=${view.index} onClose=${() => { setView(null); load(); }} />`}
+    ${folderDlg}`;
+}
+
+// ---------------------------------------------------------------- race day
+// A thousand burst frames: one frame from every burst the subject is in, and the best few of each race.
+
+const SPORT_EXIF = { camera: '保留相機資訊，只移除 GPS', time: '只留拍攝時間', none: '全部移除' };
+
+// One burst: every frame in the order it was shot, the one kept, and clicking on the subject to show who they are.
+function Burst({ x, b, call, onClose, onRef }) {
+  const by = Object.fromEntries(x.photos.map((p) => [p.photo_id, p]));
+  const [at, setAt] = useState(b.shown);
+  const [marking, setMarking] = useState(false);
+  const p = by[at];
+  const lk = p.look || {};
+  const act = async (action) => {  // a burst given up or given back: the race's other bursts are chosen again at once
+    const r = await call('/bursts', { photo_id: at, action });
+    if (r && action !== 'pick') { await call('/choose'); onClose(); }
+  };
+  const mark = (e) => {
+    if (!marking) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    onRef({ photo_id: at, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
+    setMarking(false);
+  };
+  const refs = (x.sport.refs || []).filter((r) => r.photo_id === at);
+  const note = [p.time, lk.caption, p.blur === 'blurry' ? '糊掉：跑者本身不清楚' : p.blur === 'soft' ? '略軟' : '', lk.eyes_closed && '閉眼', lk.flaws && lk.flaws.length && `問題：${lk.flaws.join('、')}`,
+    p.why && `選它：${p.why}`, p.file].filter(Boolean).join('・');
+  return html`<${Dialog} wide title=${`第 ${b.k + 1} 串・${b.n} 張${b.subject ? '・有主角' : ''}`} sub="依拍攝順序排列。點下面的小圖切換，「用這張」換成你要的那一張；程式只會從地端模型看過的幾張裡挑。" onClose=${onClose}
+    footer=${html`<a class="small" onClick=${() => act('reset')}>回到程式選的</a><span class="grow"></span>
+      <button class="btn" onClick=${() => act('none')}>這串都不要</button>
+      <button class="btn primary" onClick=${() => act('pick')}>${p.mine === 'keep' ? '✓ 用這張' : '用這張'}</button>`}>
+    <div class="burstwrap"><div class="burstbig ${marking ? 'marking' : ''}" onClick=${mark}>
+      <img src=${`/api/preview/${at}?px=1600`} alt="" />
+      ${refs.map((r, i) => html`<span key=${i} class="refdot" style=${`left:${r.x * 100}%;top:${r.y * 100}%`}></span>`)}
+    </div></div>
+    <div class="row wrap small"><span class="grow muted">${note}</span>
+      <button class="btn small ${marking ? 'primary' : ''}" onClick=${() => setMarking(!marking)}>${marking ? '點大圖上的主角…' : '在這張標出主角'}</button></div>
+    <div class="ptiles burststrip">${b.frames.map((ph) => {
+      const q = by[ph];
+      return html`<div key=${ph} class="ptile ${q.shared ? 'on' : q.mine === 'drop' ? 'drop' : ''} ${ph === at ? 'cur' : ''}" title=${q.time}>
+        <img loading="lazy" src=${thumb(ph)} alt="" onClick=${() => setAt(ph)} />
+        <span class="score">${Math.round(q.score)}</span>
+        <span class="tags">${q.blur === 'blurry' && html`<span class="chip bad">糊</span>`}${q.look && q.look.eyes_closed && html`<span class="chip bad">閉眼</span>`}
+          ${q.look && q.look.best && html`<span class="chip local">最好</span>`}</span></div>`;
+    })}</div>
+  <//>`;
+}
+
+function Race({ x, setX, load, base, onDeleted }) {
+  const { status, startJob, go } = useApp();
+  const [open, setOpen] = useState(null);
+  const [zip, setZip] = useState(false);
+  const [est, setEst] = useState(null);
+  const [names, setNames] = useState({});
+  const [pickFolder, folderDlg] = usePickFolder();
+  useEffect(() => { if (x.shared) api(base + '/estimate').then(setEst).catch(() => setEst(null)); }, [x.shared, x.spec.px, x.spec.quality]);
+  const local = status ? status.local : {};
+  const sp = x.spec;
+  const sx = x.sport;
+  const call = (path, body, method) => api(base + path, { method: method || 'POST', body: body || {} }).then((r) => { setX(r); return r; }).catch(fail);
+  const spec = (patch) => call('', { spec: patch }, 'PUT');
+  const subject = sx.subject;
+  const who = subject ? (subject.name || '主角') : '主角';
+  const people = x.people.filter((pe) => !pe.hidden).slice(0, 16);
+  const pending = x.retouch.pending.length;
+  const scanned = x.faces.scanned === x.faces.total && x.faces.total > 0;
+  const subjBursts = sx.bursts.filter((b) => b.subject);
+  const unread = sx.bursts.filter((b) => !b.read && !b.dropped);
+  const decide = (action) => call('/retouch/decide', { action }).then((r) => r && toast(action === 'accept' ? `套用了 ${r.done} 張的後製。原始檔沒有變動。` : '已略過這些提案。'));
+  const rename = (k, title) => title.trim() && call(`/parts/${k}`, { title }, 'PUT');
+  const addRef = (r) => spec({ refs: [...sx.refs, r] }).then((y) => y && toast(`標好了。按「評估並挑選」時，地端模型會看著這${sx.refs.length + 1 > 1 ? '幾' : ''}張認${who}。`));
+  const dropRef = (i) => spec({ refs: sx.refs.filter((_, j) => j !== i) });
+  const setName = async (pe) => {
+    const v = (names[pe.id] ?? pe.name).trim();
+    if (v === pe.name) return;
+    try { await api('/people/' + pe.id, { method: 'PUT', body: { name: v } }); load(); } catch (e) { fail(e); }
+  };
+  const pack = async () => {
+    const dest = await pickFolder('照片要放在哪裡？', '放在這裡');
+    if (dest) startJob(base + '/package', { dest, zip });
+  };
+  const remove = async () => {
+    if (!window.confirm(`刪除「${x.name}」？照片、人臉的名字和已經輸出的資料夾都不受影響。`)) return;
+    try { await api(base, { method: 'DELETE' }); onDeleted(); } catch (e) { fail(e); }
+  };
+  const sec = Math.max(unread.length, 0) * 12;
+  return html`
+    <div class="page-head"><div class="grow"><a class="small" onClick=${() => go('party')}>← 所有聚會</a>
+      <h1><span class="chip local">運動比賽</span> ${x.name}</h1><span class="sub">${x.events.map((e) => `${e.title}（${day(e.start_ts)}）`).join('、')}・${n0(x.photos.length)} 張・${sx.bursts.length} 串連拍（每串中位數 ${sx.median_burst} 張）・${x.segments.length} 場</span></div>
+      <a class="small faint" onClick=${remove}>刪除</a></div>
+
+    <${Step} ix="1" kind="local" done=${scanned} title="找人臉、分串分場" hint=${html`依拍攝時間（含相機記錄的幾分之一秒）把連拍切成一串一串，停了幾分鐘的地方切成不同場；同時在這台電腦上找出照片裡的臉並分組，下一步才能指定主角。
+      一千張大約幾分鐘，照片不會離開這台電腦。`}
+      action=${html`<button class="btn local" onClick=${() => startJob(base + '/prepare', { faces: true, look: false })}>${scanned ? '補做新的照片' : '開始'}</button>`}>
+      <div class="row wrap small muted"><span>人臉：${x.faces.scanned} / ${x.faces.total} 張已找${x.faces.ready ? '' : '（第一次會下載約 39 MB 的人臉模型）'}</span>
+        <span>${sx.bursts.length} 串・${x.segments.length} 場</span></div>
+    <//>
+
+    <${Step} ix="2" done=${!!subject || sx.refs.length > 0} title=${`主角：${subject ? who : '還沒指定'}`} hint=${html`點「設為主角」指定照片是為誰拍的。比賽時臉常被擋住、轉開或太小，所以也可以在第 3 步打開任一串，在大圖上點${who}，多標幾張（尤其是背號、衣服看得清楚的），地端模型會照著認。`}>
+      ${subject && html`<div class="row wrap"><img class="subjface" src=${`/api/faces/${subject.face}.jpg`} alt="" /><b>${who}</b>
+        <a class="small" onClick=${() => spec({ subject: null })}>換人</a></div>`}
+      ${!subject && html`
+        ${!people.length && html`<p class="small muted">${scanned ? '沒有找到出現兩次以上的臉。可以改用在照片上點主角。' : '先做第 1 步。'}</p>`}
+        <div class="people">${people.map((pe) => html`<div class="person" key=${pe.id}>
+          <img src=${`/api/faces/${pe.cover_face}.jpg`} alt="" />
+          <input type="text" placeholder="名字" value=${names[pe.id] ?? pe.name} onInput=${(e) => setNames({ ...names, [pe.id]: e.target.value })}
+            onBlur=${() => setName(pe)} onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()} />
+          <span class="small muted">在 ${pe.photos} 張裡</span>
+          <button class="btn small local" onClick=${() => spec({ subject: pe.id })}>設為主角</button></div>`)}</div>`}
+      ${sx.refs.length > 0 && html`<div class="row wrap">${sx.refs.map((r, i) => html`<div class="refthumb" key=${i}>
+        <img src=${thumb(r.photo_id)} alt="" /><span class="refdot" style=${`left:${r.x * 100}%;top:${r.y * 100}%`}></span>
+        <a class="x" title="拿掉" onClick=${() => dropRef(i)}>×</a></div>`)}<span class="small muted">你在照片上標的${who}</span></div>`}
+    <//>
+
+    <${Step} ix="3" kind="local" done=${x.shared > 0 && !unread.length} title=${`挑照片：${x.shared} 張`} hint=${html`地端模型每串看一次：一張全景、最好的 ${3} 張各放大到跑者、加上${who}的樣子，判斷哪張最清楚、動作最好、${who}在不在裡面。追焦時背景的流線不算模糊。
+      ${who}那場每一串都看；其他場只看最有希望的幾串，每場留 ${sp.others} 串。${unread.length ? `還有 ${unread.length} 串沒看，${local.ok ? `大約 ${Math.ceil(sec / 60)} 分鐘` : '地端模型目前沒有連上'}。` : ''}`}
+      action=${html`<div class="row"><div class="field" style="width:120px"><span>其他場各留</span><input type="number" min="0" max="20" value=${sp.others} onChange=${(e) => spec({ others: +e.target.value }).then(() => call('/choose'))} /></div>
+        <button class="btn local" onClick=${() => startJob(base + '/prepare', { faces: true, look: true })}>評估並挑選</button></div>`}>
+      <p class="small muted">${subjBursts.length ? `${who}出現在 ${subjBursts.length} 串裡，每串留一張。` : `還沒找到${who}的連拍。`}點一串打開，換成別張或整串不要；你選的會一直照你的意思。</p>
+      ${x.segments.map((s, k) => {
+        const bs = sx.bursts.filter((b) => b.part === k);
+        return html`<div class="part" key=${k}>
+          <div class="row"><input type="text" class="title" value=${s.title} onChange=${(e) => rename(k, e.target.value)} />
+            <span class="small muted">${bs.length} 串・${s.n} 張・留 ${bs.reduce((a, b) => a + b.shared, 0)} 張${bs.some((b) => b.subject) ? `・${who}在這場` : ''}</span></div>
+          <div class="ptiles">${bs.map((b) => {
+            const p = x.photos.find((q) => q.photo_id === b.shown);
+            return html`<div key=${b.k} class="ptile ${b.shared ? 'on' : b.dropped ? 'drop' : ''}" title=${[p.time, p.look && p.look.caption, p.why && `選它：${p.why}`].filter(Boolean).join('\n')}>
+              <img loading="lazy" src=${thumb(b.shown)} alt="" onClick=${() => setOpen(b)} />
+              <span class="score">${b.n} 張</span>
+              ${b.subject && html`<span class="mine">★ ${who}</span>`}
+              <span class="tags">${!b.read && html`<span class="chip">未評</span>`}${b.dropped && html`<span class="chip bad">不要</span>`}</span></div>`;
+          })}</div></div>`;
+      })}
+    <//>
+
+    <${Step} ix="4" kind="local" done=${x.shared > 0 && !pending && x.retouch.none === 0} title="後製" hint="地端模型替挑好的照片提出修正：曝光、白平衡、水平，保留動感；不修背景的流線，也不裁掉跑者的手腳。提案不會自動套用。"
+      action=${html`<button class="btn local" disabled=${!local.ok || !x.shared} onClick=${() => startJob(base + '/retouch')}>提出後製</button>`}>
+      <div class="row wrap small"><span>${x.retouch.edited} 張已有後製</span><span>${pending} 張提案等你決定</span><span class="grow"></span>
+        ${pending > 0 && html`<button class="btn" onClick=${() => decide('reject')}>全部略過</button><button class="btn primary" onClick=${() => decide('accept')}>全部套用</button>`}</div>
+    <//>
+
+    <${Step} ix="5" done=${x.packages.length > 0} title="輸出" hint=${`原始檔不動。輸出的照片依拍攝順序編號，檔名帶場次，${who}的照片另外標上名字；GPS 位置一律移除。`}
+      action=${html`<button class="btn primary" disabled=${!x.shared} onClick=${pack}>輸出資料夾</button>`}>
+      <div class="row wrap top gap-l">
+        <div class="field" style="width:240px"><span>長邊</span><select value=${sp.px} onChange=${(e) => spec({ px: +e.target.value })}>
+          ${x.sizes.map((v) => html`<option value=${v}>${v ? `${v} px` : '原尺寸'}・${SIZE_NOTE[v]}</option>`)}</select></div>
+        <div class="field" style="width:100px"><span>JPEG 品質</span><input type="number" min="60" max="95" value=${sp.quality} onChange=${(e) => spec({ quality: +e.target.value })} /></div>
+        <div class="field" style="width:220px"><span>拍攝資訊</span><select value=${sp.exif} onChange=${(e) => spec({ exif: e.target.value })}>
+          ${Object.entries(SPORT_EXIF).map(([k, v]) => html`<option value=${k}>${v}</option>`)}</select></div>
+        <label class="check small" style="align-self:flex-end"><input type="checkbox" checked=${zip} onChange=${(e) => setZip(e.target.checked)} /> 另外壓成 zip</label>
+      </div>
+      <span class="small muted">${est && est.bytes ? `預估 ${x.shared} 張約 ${mb(est.bytes)}。` : ''}保留相機資訊（機身、鏡頭、快門、光圈、ISO）方便日後回顧自己的拍法。</span>
+      ${x.packages.length > 0 && html`<div>${[...x.packages].reverse().map((p) => html`<div class="row small pkgrow" key=${p.at}>
+        <span class="chip local">精選</span><span>${p.count} 張・${mb(p.bytes)}・長邊 ${p.px} px</span><span class="muted">${when(p.at)}</span>
+        <span class="grow mono ellipsis ${p.exists ? '' : 'faint'}" title=${p.folder}>${p.folder}${p.exists ? '' : '（已移走或刪除）'}</span>
+        ${p.exists && html`<a onClick=${() => api(base + '/reveal', { body: { at: p.at } }).catch(fail)}>打開資料夾</a>`}</div>`)}</div>`}
+    <//>
+    ${open && html`<${Burst} x=${x} b=${sx.bursts[open.k]} call=${call} onClose=${() => setOpen(null)} onRef=${addRef} />`}
     ${folderDlg}`;
 }

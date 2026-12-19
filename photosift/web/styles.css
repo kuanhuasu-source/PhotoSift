@@ -626,3 +626,17 @@ table.history tr.best td { background: rgba(124,196,127,.06); }
 pre.sent { white-space: pre-wrap; font-size: 12.5px; line-height: 1.6; max-height: 60vh; overflow: auto; background: var(--bg); padding: 12px; border-radius: 6px; }
 .ptile .tags { position: absolute; left: 5px; bottom: 5px; display: flex; gap: 3px; }
 .ptile .tags .chip { position: static; }
+
+/* race day */
+.burstwrap { display: flex; justify-content: center; margin-bottom: 8px; }
+.burstbig { position: relative; display: inline-block; line-height: 0; }
+.burstbig img { max-width: 100%; max-height: 62vh; border-radius: 6px; display: block; }
+.burstbig.marking { cursor: crosshair; }
+.burstbig.marking img { outline: 2px dashed var(--local); outline-offset: 2px; }
+.refdot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid #fff; background: var(--local); box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; }
+.burststrip { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); margin-top: 8px; }
+.ptile.cur { outline-color: var(--accent, var(--local)); outline-width: 3px; }
+.subjface { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; }
+.refthumb { position: relative; width: 120px; }
+.refthumb img { width: 100%; aspect-ratio: 3/2; object-fit: cover; border-radius: 5px; display: block; }
+.refthumb .x { position: absolute; right: 4px; top: 2px; color: #fff; background: rgba(0,0,0,.6); border-radius: 4px; padding: 0 5px; cursor: pointer; }

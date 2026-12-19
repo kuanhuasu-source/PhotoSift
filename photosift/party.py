@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from . import contest, editing, faces, imaging, local_vlm, retouch, submission
+from . import contest, editing, faces, imaging, local_vlm, retouch, sport, submission
 from .cloud import CloudError, get_provider
 from .context import Ctx
 
@@ -42,10 +42,15 @@ DEFAULT_SPEC = {
     "names": False,       # whether the words may mention people by the names given to faces
     "notes": "",          # what the user wants the words to carry: who to thank, what happened
     "per_person": 2,      # good photos of each person who came, when there are that many
+    "kind": "party",      # party | sport: a race day, sorted by bursts and by the one the photos are for (sport.py)
+    "others": 3,          # sport: the best bursts kept from each race besides the subject's
+    "subject": None,      # sport: the person the photos are for
+    "refs": [],           # sport: points the user clicked on the subject, {photo_id, x, y} in 0-1
 }
+SPORT_DEFAULTS = {"kind": "sport", "px": 0, "quality": 95, "exif": "camera"}  # kept or shown as work: full size, the camera's record
 TONES = {"輕鬆": "輕鬆、口語，像在群組裡跟朋友聊天", "溫馨": "溫暖、真誠，帶一點感謝", "正式": "得體、簡潔，適合社團或公司活動"}
-EXIF_POLICIES = ("time", "none")
-SIZES = (1600, 2048, 2560, 3072)
+EXIF_POLICIES = ("time", "none", "camera")  # camera: everything the camera wrote except the location
+SIZES = (1600, 2048, 2560, 3072)  # and 0: the original size
 FLAWS = ["閉眼", "表情尷尬", "正在吃東西", "背對鏡頭", "人被切到", "模糊", "太暗", "被東西擋住"]
 KINDS = {"group": "合照", "people": "人物", "candid": "抓拍", "food": "食物", "venue": "場地", "detail": "細節", "other": "其他"}
 GAP_MIN = 15 * 60     # a quiet spell this long may end a part of the evening
@@ -67,10 +72,20 @@ def clean_spec(s: dict) -> dict:
         except (TypeError, ValueError):
             return DEFAULT_SPEC[key]
 
-    px = num("px", 800, 6000)
+    px = num("px", 0, 6000)
+    refs = []
+    for r in s.get("refs") or []:
+        try:
+            refs.append({"photo_id": int(r["photo_id"]), "x": round(min(max(float(r["x"]), 0.0), 1.0), 4), "y": round(min(max(float(r["y"]), 0.0), 1.0), 4)})
+        except (TypeError, ValueError, KeyError):
+            continue
+    try:
+        subject = int(s["subject"]) if s.get("subject") else None
+    except (TypeError, ValueError):
+        subject = None
     return {
         "count": num("count", 1, 500),
-        "px": min(SIZES, key=lambda v: abs(v - px)),
+        "px": 0 if px < 400 else min(SIZES, key=lambda v: abs(v - px)),
         "quality": num("quality", 60, 95),
         "cap_mb": num("cap_mb", 0, 4000, float),
         "exif": s.get("exif") if s.get("exif") in EXIF_POLICIES else "time",
@@ -78,7 +93,15 @@ def clean_spec(s: dict) -> dict:
         "names": bool(s.get("names")),
         "notes": " ".join(str(s.get("notes") or "").split())[:600],
         "per_person": num("per_person", 0, 10),
+        "kind": "sport" if s.get("kind") == "sport" else "party",
+        "others": num("others", 0, 20),
+        "subject": subject,
+        "refs": refs[-12:],
     }
+
+
+def is_sport(p: dict) -> bool:
+    return p["spec"]["kind"] == "sport"
 
 
 def create(ctx: Ctx, name: str, event_ids: list[int], spec: dict | None = None) -> int:
@@ -88,10 +111,14 @@ def create(ctx: Ctx, name: str, event_ids: list[int], spec: dict | None = None) 
     if not name.strip():
         name = ctx.db.val("SELECT title FROM events WHERE id=?", (events[0],)) or "聚會"
     cur = ctx.db.run("INSERT INTO parties(name, created_at, event_ids, spec) VALUES (?,?,?,?)",
-                     (name.strip()[:80], time.time(), json.dumps(events), json.dumps(clean_spec({**DEFAULT_SPEC, **(spec or {})}))))  # fmt: skip
+                     (name.strip()[:80], time.time(), json.dumps(events), json.dumps(clean_spec({**_defaults(spec), **(spec or {})}))))  # fmt: skip
     pid = cur.lastrowid
     refresh(ctx, pid)
     return pid
+
+
+def _defaults(spec: dict | None) -> dict:
+    return {**DEFAULT_SPEC, **(SPORT_DEFAULTS if (spec or {}).get("kind") == "sport" else {})}
 
 
 def get(ctx: Ctx, pid: int) -> dict:
@@ -101,7 +128,7 @@ def get(ctx: Ctx, pid: int) -> dict:
     d = dict(r)
     for k in ("event_ids", "spec", "segments", "words", "packages"):
         d[k] = json.loads(d[k]) if d[k] else None
-    d["spec"] = clean_spec({**DEFAULT_SPEC, **d["spec"]})
+    d["spec"] = clean_spec({**_defaults(d["spec"]), **d["spec"]})
     return d
 
 
@@ -116,7 +143,7 @@ def update(ctx: Ctx, pid: int, name: str | None = None, spec: dict | None = None
     if name is not None and name.strip():
         _put(ctx, pid, name=name.strip()[:80])
     if spec is not None:
-        _put(ctx, pid, spec=clean_spec({**p["spec"], **spec}))
+        _put(ctx, pid, spec=clean_spec({**p["spec"], **spec, "kind": p["spec"]["kind"]}))  # a party does not turn into a race day
 
 
 def delete(ctx: Ctx, pid: int) -> None:
@@ -129,7 +156,7 @@ def listing(ctx: Ctx) -> list[dict]:
         p = get(ctx, r["id"])
         n = ctx.db.val("SELECT COUNT(*) FROM party_photos WHERE party_id=?", (p["id"],))
         chosen = chosen_ids(ctx, p["id"])
-        out.append({"id": p["id"], "name": p["name"], "photos": n, "chosen": len(chosen), "count": p["spec"]["count"],
+        out.append({"id": p["id"], "name": p["name"], "photos": n, "chosen": len(chosen), "count": p["spec"]["count"], "kind": p["spec"]["kind"],
                     "cover_id": chosen[0] if chosen else None})  # fmt: skip
     return out
 
@@ -172,6 +199,8 @@ def refresh(ctx: Ctx, pid: int) -> dict:
         gone = have - set(want)
         for ph in gone:  # gone from the events or rejected since, unless the user said to keep it here
             c.execute("DELETE FROM party_photos WHERE party_id=? AND photo_id=? AND COALESCE(mine,'')<>'keep'", (pid, ph))
+    if is_sport(p):
+        sport.read_times(ctx, pid)
     _put(ctx, pid, segments=_parts(ctx, pid, p.get("segments")))
     return {"photos": len(want), "added": len(set(want) - have), "left_out": why}
 
@@ -179,7 +208,7 @@ def refresh(ctx: Ctx, pid: int) -> dict:
 def _rows(ctx: Ctx, pid: int) -> list[dict]:
     rows = ctx.db.all(
         "SELECT pp.*, p.taken_ts, p.taken_at, p.caption, p.vlm, p.vlm_score, p.aesthetic, p.sharp, p.group_id, p.width, p.height, p.path, p.filename "
-        "FROM party_photos pp JOIN photos p ON p.id=pp.photo_id WHERE pp.party_id=? AND p.error IS NULL ORDER BY p.taken_ts, p.id",
+        "FROM party_photos pp JOIN photos p ON p.id=pp.photo_id WHERE pp.party_id=? AND p.error IS NULL ORDER BY COALESCE(pp.ts, p.taken_ts), p.filename, p.id",
         (pid,),
     )
     out = []
@@ -223,7 +252,9 @@ def _parts(ctx: Ctx, pid: int, old: list[dict] | None) -> list[dict]:
     rows = _rows(ctx, pid)
     if not rows:
         return []
-    bounds = split([r["taken_ts"] for r in rows])
+    race = is_sport(get(ctx, pid))
+    bounds = sport.race_bounds(rows) if race else split([r["taken_ts"] for r in rows])
+    word = "場" if race else "段"
     ends = bounds[1:] + [len(rows)]
     out = []
     for k, (a, b) in enumerate(zip(bounds, ends)):
@@ -237,7 +268,7 @@ def _parts(ctx: Ctx, pid: int, old: list[dict] | None) -> list[dict]:
         if not s["title"]:
             t = time.localtime(s["start"]) if s["start"] else None
             date = f"{t.tm_mon}/{t.tm_mday} " if t and len(days) > 1 else ""
-            s["title"] = f"第 {k + 1} 段　{date}{_clock(s['start'])}–{_clock(s['end'])}" if s["start"] else f"第 {k + 1} 段"
+            s["title"] = f"第 {k + 1} {word}　{date}{_clock(s['start'])}–{_clock(s['end'])}" if s["start"] else f"第 {k + 1} {word}"
     return out
 
 
@@ -354,7 +385,7 @@ CLOSE = 2400  # the close-up is cut from a picture this large
 
 def close_up(ctx: Ctx, ph: int, box: tuple | None) -> bytes:
     """The largest face, or the middle of the frame, at close to full detail: enough to see focus and eyes."""
-    im, _ = imaging.load_image(ctx.look(ph, CLOSE))
+    im, _ = imaging.load_image(Path(ctx.db.val("SELECT path FROM photos WHERE id=?", (ph,))), CLOSE)  # read from the original: no cache to fill
     W, H = im.size
     if box:
         x, y, w, h = box
@@ -444,6 +475,8 @@ def score(r: dict) -> float:
     """0-100: would the people in it want it. Without the model's reading, the photo's own quality stands in."""
     q = min(max((r["vlm_score"] if r.get("vlm_score") is not None else (r["aesthetic"] or 50)) / 100, 0.0), 1.0)  # both out of 100
     lk = r.get("look")
+    if lk and lk.get("sport"):  # a burst frame on a race day
+        return sport.score(r)
     blur = {"soft": 12, "blurry": 40}.get(r.get("blur"), 0)
     if not lk:
         return round(max(100 * (0.25 + 0.5 * q) - blur, 0.0), 1)
@@ -454,14 +487,24 @@ def score(r: dict) -> float:
     return round(max(s, 0.0), 1)
 
 
+def _measure(ctx: Ctx, p: dict, rows: list[dict], who: dict) -> list | None:
+    """Blur, scores and what may be chosen; a race day is judged burst by burst."""
+    if is_sport(p):
+        return sport.measure(ctx, p, rows, who)
+    measure(ctx, rows, who)
+    return None
+
+
 def _good_of(f: dict, r: dict) -> bool:
     """A photo that shows this face well enough to count as a good photo of them."""
-    return f["known"] and f["px"] >= faces.MIN_ID_PX and r.get("ok", True) and r.get("blur") != "soft" and r.get("s", score(r)) >= 35
+    return f["known"] and f["px"] >= faces.MIN_ID_PX and r.get("ok", True) and r.get("blur") != "soft" and (r["s"] if "s" in r else score(r)) >= 35
 
 
 def choose(ctx: Ctx, pid: int) -> dict:
     """The program's selection. The user's keep and drop always win; everything else is chosen again."""
     p = get(ctx, pid)
+    if is_sport(p):
+        return sport.choose(ctx, pid)
     spec, segs = p["spec"], p["segments"] or []
     before = set(chosen_ids(ctx, pid))
     rows = [r for r in _rows(ctx, pid) if r["mine"] != "drop"]
@@ -561,7 +604,7 @@ def chosen_ids(ctx: Ctx, pid: int) -> list[int]:
     """What will be shared, in the order it happened: the user's keeps and the program's choices the user did not drop."""
     return [r["photo_id"] for r in ctx.db.all(
         "SELECT pp.photo_id FROM party_photos pp JOIN photos p ON p.id=pp.photo_id WHERE pp.party_id=? "
-        "AND (pp.mine='keep' OR (pp.auto=1 AND COALESCE(pp.mine,'')<>'drop')) ORDER BY p.taken_ts, p.id", (pid,))]  # fmt: skip
+        "AND (pp.mine='keep' OR (pp.auto=1 AND COALESCE(pp.mine,'')<>'drop')) ORDER BY COALESCE(pp.ts, p.taken_ts), p.filename, p.id", (pid,))]  # fmt: skip
 
 
 def coverage(ctx: Ctx, pid: int) -> list[dict]:
@@ -570,7 +613,7 @@ def coverage(ctx: Ctx, pid: int) -> list[dict]:
     ids = list(rows)
     shared = set(chosen_ids(ctx, pid))
     who = faces.in_photos(ctx, ids)
-    measure(ctx, list(rows.values()), who)
+    _measure(ctx, get(ctx, pid), list(rows.values()), who)
     out = []
     for pe in faces.people(ctx, ids):
         good = {ph for ph in pe["photos"] if any(f["person_id"] == pe["id"] and _good_of(f, rows[ph]) for f in who.get(ph, []))}
@@ -721,15 +764,31 @@ def _taken_exif(path: Path) -> bytes | None:
     return out.tobytes()
 
 
+def _camera_exif(path: Path) -> bytes | None:
+    """Everything the camera wrote (time, camera, lens, exposure) except where it was: the GPS block is dropped."""
+    try:
+        with Image.open(path) as src:
+            ex = src.getexif()
+            if not len(ex):
+                return None
+            ex.get_ifd(0x8769)  # load the exposure block so it is written back
+            if 0x8825 in ex:
+                del ex[0x8825]
+            ex[0x0112] = 1  # the pixels are upright now
+            return ex.tobytes()
+    except Exception:
+        return None
+
+
 def shareable(ctx: Ctx, ph: int, px: int) -> Image.Image:
-    """The photo as it looks now, at full quality, in sRGB, no larger than px."""
+    """The photo as it looks now, at full quality, in sRGB, no larger than px (0: as large as it is)."""
     r = ctx.db.one("SELECT path FROM photos WHERE id=?", (ph,))
     im, _ = imaging.load_image(Path(r["path"]))
     recipe = retouch.load(ctx, ph)["recipe"]
     if recipe and not editing.is_identity(recipe):
         im = editing.render(im, recipe)
     im = submission.to_srgb(im).convert("RGB")
-    if max(im.size) > px:
+    if px and max(im.size) > px:  # 0: the original size
         im = imaging.resized(im, px)
     return im
 
@@ -792,19 +851,27 @@ def build(ctx: Ctx, pid: int, dest: str, make_zip: bool = False, progress=lambda
     if missing:
         raise ValueError(f"有 {len(missing)} 張的原始檔已經不在原本的位置，例如 {by[missing[0]]['filename']}。")
     part = _part_of(rows, segs) if segs else {}
-    folder = submission._free(Path(dest).expanduser(), f"{submission._safe(p['name'])}_分享照片")
+    star: set[int] = set()
+    if is_sport(p):  # the subject's frames carry their name in the file name
+        bs = sport.measure(ctx, p, rows, faces.in_photos(ctx, [r["photo_id"] for r in rows]))
+        star = {r["photo_id"] for i in sport.subject_bursts(p, bs) for r in bs[i]}
+        tag = submission._safe(sport.subject_name(ctx, spec))
+    folder = submission._free(Path(dest).expanduser(), f"{submission._safe(p['name'])}_{'精選' if is_sport(p) else '分享照片'}")
     (folder / "照片").mkdir(parents=True)
     each = spec["cap_mb"] * 1e6 * 0.97 / (len(ids) + 2) if spec["cap_mb"] else None  # the cover counts as two photos
-    total, smallest = 0, None
+    total, smallest, longest = 0, None, 0
     for i, ph in enumerate(ids, 1):
         progress(i - 1, len(ids) + 2, f"輸出第 {i} 張")
         im = shareable(ctx, ph, spec["px"])
+        longest = max(longest, max(im.size))
         extra = {"icc_profile": submission._SRGB}
-        ex = _taken_exif(Path(by[ph]["path"])) if spec["exif"] == "time" else None
+        ex = {"time": _taken_exif, "camera": _camera_exif}.get(spec["exif"], lambda _: None)(Path(by[ph]["path"]))
         if ex:
             extra["exif"] = ex
         k = part.get(ph, 0)
-        seg = (segs[k]["title"] if segs[k].get("by") else f"第{k + 1}段") if segs else ""  # a default title is only the time
+        seg = (segs[k]["title"] if segs[k].get("by") else f"第{k + 1}{'場' if is_sport(p) else '段'}") if segs else ""  # a default title is only the time
+        if ph in star:
+            seg = f"{seg}_{tag}" if seg else tag
         target = submission._free(folder / "照片", f"{i:03d}{'_' + submission._safe(seg) if seg else ''}.jpg")
         if each:
             data, _, size = submission._fit_jpeg(im, int(each), extra)
@@ -832,7 +899,7 @@ def build(ctx: Ctx, pid: int, dest: str, make_zip: bool = False, progress=lambda
     text = words_plain(p)
     if text:
         (folder / "分享文案.txt").write_text(text + "\n", "utf-8")
-    out = {"folder": str(folder), "zip": None, "count": len(ids), "bytes": total, "px": smallest or spec["px"], "at": time.time()}
+    out = {"folder": str(folder), "zip": None, "count": len(ids), "bytes": total, "px": smallest or longest, "at": time.time()}
     if make_zip:
         progress(len(ids) + 1, len(ids) + 2, "壓縮中")
         archive = str(folder) + ".zip"
@@ -864,7 +931,8 @@ def estimate(ctx: Ctx, pid: int) -> dict:
     sizes = []
     for ph in sample:
         r = ctx.db.one("SELECT width, height FROM photos WHERE id=?", (ph,))
-        target = min(px, max(r["width"] or px, r["height"] or px))
+        side = max(r["width"] or 0, r["height"] or 0) or px or 4000
+        target = min(px, side) if px else side
         try:
             im, _ = imaging.load_image(ctx.look(ph, min(target, 2400)))
         except OSError:
@@ -890,21 +958,24 @@ def state(ctx: Ctx, pid: int) -> dict:
     ids = [r["photo_id"] for r in rows]
     shared = set(chosen_ids(ctx, pid))
     who = faces.in_photos(ctx, ids)
-    measure(ctx, rows, who)
+    race = is_sport(p)
+    bs = _measure(ctx, p, rows, who)
     photos = []
     for r in rows:
         ph = r["photo_id"]
         photos.append({"photo_id": ph, "part": part.get(ph, 0), "score": r["s"], "look": r["look"], "auto": bool(r["auto"]), "why": r["why"],
-                       "blur": r["blur"], "measured_soft": r["measured_soft"], "read": current(r["look"]),
+                       "blur": r["blur"], "measured_soft": r["measured_soft"], "read": r["cand"] if race else current(r["look"]),
+                       "burst": r.get("burst"), "file": r["filename"],
                        "mine": r["mine"], "shared": ph in shared, "time": _clock(r["taken_ts"]),
                        "people": [{"id": f["person_id"], "name": f["name"] or ""} for f in who.get(ph, []) if f["person_id"] and not f["hidden"]],
                        "faces": len(who.get(ph, []))})  # fmt: skip
     scanned = len(ids) - len(faces.unscanned(ctx, ids))
-    looked = sum(1 for r in rows if current(r["look"]))
+    looked = sum(1 for r in rows if (sport.current(r["look"]) if race else current(r["look"])))
     _, left_out = _candidates(ctx, p["event_ids"])
     events = [dict(r) for r in ctx.db.all(f"SELECT id, title, start_ts, end_ts, count FROM events WHERE id IN ({','.join(str(e) for e in p['event_ids'])})")]
     return {
-        "id": p["id"], "name": p["name"], "spec": p["spec"], "tones": list(TONES), "sizes": list(SIZES), "events": events,
+        "id": p["id"], "name": p["name"], "spec": p["spec"], "tones": list(TONES), "sizes": ([0] if race else []) + list(SIZES), "events": events,
+        "kind": p["spec"]["kind"], "sport": sport.burst_state(ctx, p, rows, bs, shared) if race else None,
         "segments": segs, "photos": photos, "shared": len(shared), "left_out": left_out,
         "faces": {"scanned": scanned, "total": len(ids), "ready": faces.models_ready(ctx), **faces.unknown_faces(ctx, ids)},
         "people": coverage(ctx, pid),
@@ -931,7 +1002,13 @@ def prepare(ctx: Ctx, pid: int, job, do_faces: bool = True, do_look: bool = True
         faces.ensure_models(ctx, job.progress)
         out["faces"] = faces.scan(ctx, ids, job.progress, job.cancelled)
         out["people"] = faces.cluster(ctx, ids)
-    if do_look and not job.cancelled():
+    if do_look and not job.cancelled() and is_sport(get(ctx, pid)):
+        job.stage = "地端模型看連拍"
+        try:
+            out["judge"] = sport.judge(ctx, pid, job.progress, job.cancelled, redo)
+        except local_vlm.LocalModelError as e:
+            out["look_error"] = str(e)
+    elif do_look and not job.cancelled():
         job.stage = "地端模型看照片"
         try:
             out["look"] = look(ctx, pid, job.progress, job.cancelled, redo)

@@ -55,7 +55,15 @@ function jobSummary(j) {
     const parts = [];
     if (r.faces) parts.push(`找了 ${r.faces.scanned} 張的人臉，分出 ${r.people.new_people} 位新的人` + (r.people.joined ? `、${r.people.joined} 張臉認出是已經取名的人` : ''));
     if (r.look) parts.push(`地端模型看了 ${r.look.looked} 張` + (r.look.failed ? `（${r.look.failed} 張失敗）` : ''));
+    if (r.judge) parts.push(`${r.judge.bursts} 串連拍裡，地端模型看了 ${r.judge.judged} 串` + (r.judge.failed ? `（${r.judge.failed} 串失敗）` : '') + (r.judge.left ? `，還有 ${r.judge.left} 串沒看完` : ''));
     const c = r.choose;
+    if (c.bursts !== undefined) {  // a race day
+      parts.push(`選了 ${c.chosen} 張：主角出現在 ${c.subject} 串裡` + (c.short ? `，其中 ${c.short} 串沒有清楚的一張` : '')
+        + (c.added || c.removed ? `（和之前比，加入 ${c.added} 張、拿掉 ${c.removed} 張）` : '') + (c.held_back ? `；${c.held_back} 張因為糊掉或閉眼沒有選` : '')
+        + (c.unread ? `；${c.unread} 串還沒評過` : ''));
+      if (r.look_error) parts.push(`地端模型沒有回應：${r.look_error}`);
+      return parts.join('。') + '。';
+    }
     parts.push(`選了 ${c.chosen} 張` + (c.for_people ? `，其中 ${c.for_people} 張是為了讓每個人都有照片` : '')
       + (c.added || c.removed ? `（和之前比，加入 ${c.added} 張、拿掉 ${c.removed} 張）` : '（和之前選的一樣）')
       + (c.held_back ? `；${c.held_back} 張因為模糊或閉眼沒有選` : '') + (c.short ? `；夠好的照片不夠，少了 ${c.short} 張` : '')
