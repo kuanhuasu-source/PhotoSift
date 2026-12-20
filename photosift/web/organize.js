@@ -1,4 +1,4 @@
-import { html, useState, useEffect, api, fail, toast, useApp, Icon, n0, fmtDay, FLAW, thumb } from './ui.js';
+import { html, useState, useEffect, useRef, api, fail, toast, useApp, Icon, n0, fmtDay, FLAW, thumb } from './ui.js';
 import { PhotoViewer } from './library.js';
 
 const TABS = [['cleanup', '清理'], ['events', '事件'], ['places', '地點'], ['themes', '主題'], ['groups', '連拍與重複'], ['flaws', '技術瑕疵']];
@@ -140,6 +140,7 @@ function Groups() {
         </div></div>`)}</div>
     </div>`)}
     ${view && html`<${PhotoViewer} ids=${view.ids} index=${view.index} onClose=${() => { setView(null); load(); }} />`}
+    ${!view && html`<${Peek} at=${peek.at} />`}
   </div>`;
 }
 
@@ -196,16 +197,83 @@ function caption(it) {
   return r.detail || fallback;  // the badge already names the reason
 }
 
+// Hovering a tile shows the photo large beside the grid, with a loupe at about actual pixels that follows the
+// mouse; for a softer burst frame the burst's sharpest frame sits beside it at the same spot. Space flips 刪／留.
+function usePeek(onToggle) {
+  const [at, setAt] = useState(null);
+  const timer = useRef(0);
+  const cur = useRef(null);
+  const toggle = useRef(onToggle);
+  toggle.current = onToggle;
+  useEffect(() => {
+    const key = (e) => {
+      if (e.key !== ' ' || !cur.current || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+      e.preventDefault();
+      toggle.current(cur.current.it);
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+  const show = (it, e) => {
+    const img = e.currentTarget;
+    const r = img.getBoundingClientRect();
+    // the thumbnail is cropped to 3:2 (object-fit: cover): map the mouse back to the whole photo
+    const nw = img.naturalWidth || 3, nh = img.naturalHeight || 2;
+    const k = Math.max(r.width / nw, r.height / nh);
+    const fx = Math.min(1, Math.max(0, (e.clientX - r.left - (r.width - nw * k) / 2) / (nw * k)));
+    const fy = Math.min(1, Math.max(0, (e.clientY - r.top - (r.height - nh * k) / 2) / (nh * k)));
+    const next = { it, fx, fy, left: e.clientX > window.innerWidth / 2 };
+    clearTimeout(timer.current);
+    if (cur.current) { cur.current = next; setAt(next); return; }
+    timer.current = setTimeout(() => { cur.current = next; setAt(next); }, 140);  // not while the mouse only passes over
+  };
+  const hide = () => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => { cur.current = null; setAt(null); }, 120);
+  };
+  const refresh = (items) => {  // after a toggle, show the tile's new state
+    if (!cur.current) return;
+    const it = items.find((x) => x.photo_id === cur.current.it.photo_id);
+    if (it) { cur.current = { ...cur.current, it }; setAt(cur.current); }
+  };
+  return { at, show, hide, refresh };
+}
+
+function Peek({ at }) {
+  if (!at) return null;
+  const { it, fx, fy } = at;
+  const b = best(it);
+  const big = (id) => `/api/preview/${id}?px=2400`;
+  const pos = `${(fx * 100).toFixed(1)}% ${(fy * 100).toFixed(1)}%`;
+  const m = it.model;
+  return html`<div class="peek ${at.left ? 'left' : ''} ${it.on ? 'drop' : ''}">
+    <div class="row"><span class="why">${badges(it).map((x) => html`<b key=${x.c} class=${x.cls}>${x.c}</b>`)}</span>
+      <b class="grow ellipsis">${it.file}</b><span class="tick ${it.on ? 'on' : ''}">${it.on ? '要刪' : '留著'}</span></div>
+    <div class="small muted">${[...it.reasons.map((r) => `${WHY[r.k][1]}${r.detail ? `：${r.detail}` : ''}`),
+      m && `地端模型：${m.delete ? '該刪' : m.intended ? '刻意的拍法，可以留' : '可以留'}${m.why ? `（${m.why}）` : ''}`,
+      it.protect && '這串最清楚的一張'].filter(Boolean).join('　')}</div>
+    <div class="peekall" style=${{ backgroundImage: `url(${big(it.photo_id)}), url(${thumb(it.photo_id)})` }}>
+      <i style=${{ left: `${fx * 100}%`, top: `${fy * 100}%` }}></i></div>
+    <div class="loupes">
+      <div><div class="loupe" style=${{ backgroundImage: `url(${big(it.photo_id)})`, backgroundPosition: pos }}></div><span>這張・放大</span></div>
+      ${b && html`<div><div class="loupe" style=${{ backgroundImage: `url(${big(b)})`, backgroundPosition: pos }}></div><span>這串最清楚的・同一個位置</span></div>`}
+    </div>
+    <div class="small faint">在縮圖上移動滑鼠看不同位置；按空白鍵切換刪／留</div>
+  </div>`;
+}
+
 function Cleanup() {
   const { jobTick, startJob, status } = useApp();
   const [d, setD] = useState(null);
   const [all, setAll] = useState(false);
   const [view, setView] = useState(null);
+  const peek = usePeek((it) => sel([it.photo_id], !it.on));
   const load = () => api('/cleanup').then(setD).catch(fail);
   useEffect(() => { load(); }, [jobTick]);
   if (!d) return null;
   const local = status ? status.local : {};
-  const sel = (ids, v) => api('/cleanup/select', { body: { ids, sel: v } }).then(setD).catch(fail);
+  const sel = (ids, v) => api('/cleanup/select', { body: { ids, sel: v } })
+    .then((x) => { setD(x); peek.refresh(x.groups.flatMap((g) => g.items)); }).catch(fail);
   const ids = d.groups.flatMap((g) => g.items.map((it) => it.photo_id));
   const trash = () => {
     if (!window.confirm(`把勾選的 ${d.selected} 張照片（約 ${mbs(d.bytes)}）移到垃圾桶？\n\n原始檔（和旁邊同名的 RAW）會移到 Mac 的垃圾桶，清空垃圾桶之前都可以「放回原處」；同時從 PhotoSift 移除。`)) return;
@@ -240,8 +308,9 @@ function Cleanup() {
           const tip = [it.file, ...it.reasons.map((r) => `${r.level === 'sure' ? '確定' : '可疑'}・${WHY[r.k][1]}${r.detail ? `：${r.detail}` : ''}`),
             m && `地端模型：${m.delete ? '該刪' : m.intended ? '刻意的拍法，可以留' : '可以留'}${m.why ? `（${m.why}）` : ''}${m.problems.length ? `，${m.problems.join('、')}` : ''}`,
             it.protect && '這串連拍最清楚的一張，不會自動勾'].filter(Boolean).join('\n');
-          return html`<div key=${it.photo_id} class="cwrap"><div class="ptile ctile ${it.on ? 'drop' : ''}" title=${tip}>
-            <img loading="lazy" src=${thumb(it.photo_id)} alt="" onClick=${() => sel([it.photo_id], !it.on)} />
+          return html`<div key=${it.photo_id} class="cwrap"><div class="ptile ctile ${it.on ? 'drop' : ''}">
+            <img loading="lazy" src=${thumb(it.photo_id)} alt="" onClick=${() => sel([it.photo_id], !it.on)}
+              onMouseMove=${(e) => peek.show(it, e)} onMouseLeave=${() => peek.hide()} />
             <span class="why">${bs.map((b) => html`<b key=${b.c} class=${b.cls} title=${b.t}>${b.c}</b>`)}</span>
             <span class="tick ${it.on ? 'on' : ''}" onClick=${() => sel([it.photo_id], !it.on)}>${it.on ? '刪' : '留'}</span>
             <span class="tags">${it.protect && html`<span class="chip local">這串最清楚</span>`}
@@ -252,5 +321,6 @@ function Cleanup() {
         })}</div></section>`;
     })}
     ${view && html`<${PhotoViewer} ids=${view.ids} index=${view.index} onClose=${() => { setView(null); load(); }} />`}
+    ${!view && html`<${Peek} at=${peek.at} />`}
   </div>`;
 }
