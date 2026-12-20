@@ -60,13 +60,13 @@ def reasons(r: dict, g: dict | None, blur_below: float) -> list[dict]:
         out.append({"k": "misfire", "level": "doubt", "detail": "畫面幾乎沒有內容"})
     dim = "underexposed" in flags or "low_contrast" in flags  # few edges to measure: a night scene reads as soft
     if sharp is not None and sharp < 0.6 * blur_below and not dim:
-        out.append({"k": "blurry", "level": "sure", "detail": f"清晰度 {sharp:.0f}"})
+        out.append({"k": "blurry", "level": "sure", "detail": f"清晰度 {sharp:.0f}（門檻 {blur_below:.0f}）"})
     elif sharp is not None and sharp < blur_below:
-        out.append({"k": "blurry", "level": "doubt", "detail": f"清晰度 {sharp:.0f}"})
+        out.append({"k": "blurry", "level": "doubt", "detail": f"清晰度 {sharp:.0f}（門檻 {blur_below:.0f}）"})
     if "underexposed" in flags:
-        out.append({"k": "dark", "level": "doubt", "detail": ""})
+        out.append({"k": "dark", "level": "doubt", "detail": "曝光不足，可能是夜景或剪影"})
     if "overexposed" in flags:
-        out.append({"k": "bright", "level": "sure" if (r["exposure"] or 100) < 40 else "doubt", "detail": ""})
+        out.append({"k": "bright", "level": "sure" if (r["exposure"] or 100) < 40 else "doubt", "detail": "亮部沒有細節"})
     vlm = r["vlm"] if isinstance(r["vlm"], dict) else json.loads(r["vlm"] or "{}")
     comp = vlm.get("composition")  # 1-10, when the library was annotated
     if isinstance(comp, (int, float)) and not isinstance(comp, bool) and comp <= 3:
@@ -104,7 +104,7 @@ def scan(ctx: Ctx, progress=lambda done, total, msg: None) -> dict:
             gap = top - (r["sharp"] or 0)
             if gap >= BURST_DOUBT:
                 found[r["photo_id"]]["reasons"].append({"k": "burst", "level": "sure" if gap >= BURST_SURE else "doubt",
-                                                        "detail": f"比同串最清楚的少 {gap:.0f}"})  # fmt: skip
+                                                        "detail": f"比最清楚的那張少 {gap:.0f} 分", "best": best["photo_id"]})  # fmt: skip
     now = time.time()
     with ctx.db.tx() as c:
         c.execute("DELETE FROM cleanup WHERE photo_id NOT IN (SELECT id FROM photos)")

@@ -160,6 +160,42 @@ function Flaws() {
 // Clearing out the obvious misses right after a scan: ticked ones go to the system Trash in one go.
 const mbs = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(0)} MB`);
 
+// One character per reason, so a ticked tile says at a glance why it is going.
+const WHY = {
+  misfire: ['空', '誤按或拍空'], burst: ['串', '比同串最清楚的糊'], blurry: ['糊', '模糊'],
+  dark: ['暗', '太暗'], bright: ['曝', '過曝'], model: ['構', '構圖'],
+};
+const PROBLEM = { 模糊: '糊', 手震: '糊', 失焦: '糊', 太暗: '暗', 過曝: '曝', 誤按: '空', 主體被切掉: '構', 歪斜: '構', 沒有主體: '構', 被擋住: '構' };
+
+function badges(it) {
+  const out = new Map();
+  for (const r of it.reasons) {
+    const [c, t] = WHY[r.k];
+    const was = out.get(c);
+    if (!was || r.level === 'sure') out.set(c, { c, t: `${r.level === 'sure' ? '確定' : '可疑'}・${t}${r.detail ? `：${r.detail}` : ''}`, cls: r.level });
+  }
+  const m = it.model;
+  if (m && m.delete) {
+    for (const p of m.problems) {
+      const c = PROBLEM[p];
+      if (c) out.set(c, { c, t: `地端模型：${p}`, cls: 'sure model' });
+    }
+    if (!m.problems.length) out.set('構', { c: '構', t: `地端模型：${m.why || '該刪'}`, cls: 'sure model' });
+  }
+  return [...out.values()];
+}
+
+const best = (it) => (it.reasons.find((r) => r.k === 'burst' && r.best) || {}).best;
+
+function caption(it) {
+  const m = it.model;
+  if (m && m.why) return `模型：${m.why}`;
+  const r = it.reasons.find((x) => x.level === 'sure') || it.reasons[0];
+  if (!r) return '';
+  const fallback = { dark: '曝光不足，可能是夜景或剪影', bright: '亮部沒有細節', model: '構圖分數低' }[r.k] || WHY[r.k][1];
+  return r.detail || fallback;  // the badge already names the reason
+}
+
 function Cleanup() {
   const { jobTick, startJob, status } = useApp();
   const [d, setD] = useState(null);
@@ -186,6 +222,8 @@ function Cleanup() {
       <button class="btn local" disabled=${!local.ok || !n} title=${local.ok ? '' : '地端模型沒有連上'} onClick=${() => startJob('/cleanup/check', { everything: all })}>${n ? `地端模型看${all ? '全部' : '可疑的'}（${n0(n)} 張，約 ${mins >= 90 ? `${(mins / 60).toFixed(1)} 小時` : `${mins} 分鐘`}）` : '沒有可疑的要給模型看'}</button>
       <button class="btn primary" disabled=${!d.selected} onClick=${trash}>移到垃圾桶（${n0(d.selected)} 張）</button>
     </div>
+    <div class="legend small muted">理由：<b class="rb sure">糊</b>模糊 <b class="rb sure">串</b>連拍裡較糊 <b class="rb sure">暗</b>太暗 <b class="rb sure">曝</b>過曝
+      <b class="rb sure">空</b>誤按 <b class="rb sure">構</b>構圖　　<b class="rb sure">紅底</b>確定 <b class="rb doubt">框線</b>可疑，可以請模型看　點縮圖切換「刪／留」，滑過看細節</div>
     <label class="check small"><input type="checkbox" checked=${all} onChange=${(e) => setAll(e.target.checked)} /> 也請模型逐張看構圖：還沒看過的 ${n0(d.unlooked)} 張都看，比較久</label>
     ${!d.listed && html`<div class="empty"><p>${d.scanned_at ? '沒有找到明顯有問題的照片。' : '按「重新找」開始。之後每次分析完也會自動找一次。'}</p></div>`}
     ${d.groups.map((g) => {
@@ -198,15 +236,19 @@ function Cleanup() {
         <p class="small muted">${g.desc}</p>
         <div class="ptiles">${g.items.map((it) => {
           const m = it.model;
-          const tip = [it.file, ...it.reasons.map((r) => `${r.level === 'sure' ? '確定' : '可疑'}：${r.detail || r.k}`),
+          const bs = badges(it);
+          const tip = [it.file, ...it.reasons.map((r) => `${r.level === 'sure' ? '確定' : '可疑'}・${WHY[r.k][1]}${r.detail ? `：${r.detail}` : ''}`),
             m && `地端模型：${m.delete ? '該刪' : m.intended ? '刻意的拍法，可以留' : '可以留'}${m.why ? `（${m.why}）` : ''}${m.problems.length ? `，${m.problems.join('、')}` : ''}`,
             it.protect && '這串連拍最清楚的一張，不會自動勾'].filter(Boolean).join('\n');
-          return html`<div key=${it.photo_id} class="ptile ${it.on ? 'drop' : 'keep'}" title=${tip}>
+          return html`<div key=${it.photo_id} class="cwrap"><div class="ptile ctile ${it.on ? 'drop' : ''}" title=${tip}>
             <img loading="lazy" src=${thumb(it.photo_id)} alt="" onClick=${() => sel([it.photo_id], !it.on)} />
-            ${it.on && html`<span class="mine">刪</span>`}
-            <span class="tags">${it.doubt && html`<span class="chip">可疑</span>`}${it.protect && html`<span class="chip local">這串最清楚</span>`}
-              ${m && html`<span class="chip ${m.delete ? 'bad' : 'local'}">${m.delete ? '模型：刪' : '模型：留'}</span>`}</span>
-            <a class="zoom" onClick=${() => setView({ ids, index: ids.indexOf(it.photo_id) })} title="看大圖"><${Icon} name="search" size=${13} /></a></div>`;
+            <span class="why">${bs.map((b) => html`<b key=${b.c} class=${b.cls} title=${b.t}>${b.c}</b>`)}</span>
+            <span class="tick ${it.on ? 'on' : ''}" onClick=${() => sel([it.photo_id], !it.on)}>${it.on ? '刪' : '留'}</span>
+            <span class="tags">${it.protect && html`<span class="chip local">這串最清楚</span>`}
+              ${m && !m.delete && html`<span class="chip local">模型：${m.intended ? '刻意的' : '可以留'}</span>`}</span>
+            <a class="zoom" onClick=${() => setView({ ids, index: ids.indexOf(it.photo_id) })} title="看大圖"><${Icon} name="search" size=${13} /></a>
+            </div><div class="cap ${it.on ? 'on' : ''}" title=${tip}>
+              ${best(it) && html`<a onClick=${() => setView({ ids: [best(it), it.photo_id], index: 1 })} title="和這串最清楚的那張切換比較（← →）">對照</a>`}<span>${caption(it)}</span></div></div>`;
         })}</div></section>`;
     })}
     ${view && html`<${PhotoViewer} ids=${view.ids} index=${view.index} onClose=${() => { setView(null); load(); }} />`}
